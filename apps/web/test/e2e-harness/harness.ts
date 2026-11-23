@@ -25,6 +25,14 @@ export const H = (mm: number) => Math.round(mm * 100);
 /** This invocation's artifact directory (set per run by scripts/e2e-harness-run.mjs). */
 export const RUN_DIR = process.env.HARNESS_RUN_DIR || '../../harness-artifacts';
 
+/** The selection a click should commit never arrived; `diagnostics` says what the click hit and saw. */
+export class ClickSelectionError extends Error {
+  constructor(readonly id: string, readonly shift: boolean, readonly diagnostics: Record<string, unknown>) {
+    super(`click(${id}${shift ? ', Shift' : ''}): the selection never arrived — ${JSON.stringify(diagnostics)}`);
+    this.name = 'ClickSelectionError';
+  }
+}
+
 export class Editor {
   constructor(readonly page: Page, readonly mock: EditorMock, readonly net: Fence, readonly fixture: HarnessFixtureName) {}
 
@@ -126,24 +134,79 @@ export class Editor {
     }
   }
 
-  /** A real click inside the element's rendered node (Konva client rect), optionally with Shift. */
-  async click(id: string, shift = false) {
-    const p = await this.page.evaluate((id) => {
-      const st = (window as any).Konva.stages[0];
-      const r = st.findOne('#' + id).getClientRect({ skipStroke: true });
+  /**
+   * A real click inside the element's rendered node (Konva client rect), optionally with Shift, then wait
+   * (≤ 3 s) for the editor to COMMIT the selection the click makes: a plain click selects `id`; a Shift-click
+   * toggles it. If that selection never arrives the helper FAILS here, with expected/actual selection and
+   * click diagnostics (ClickSelectionError) — it never continues into a later step that would time out
+   * waiting for something else (Codex's 8A middleware review, P2), and it never retries the click (a retried
+   * Shift-click would toggle twice).
+   *
+   * Diagnostics, collected by test-side listeners only (capture-phase DOM listeners on window and a
+   * namespaced Konva stage listener; they observe, never stop or alter an event):
+   * - before the click: Konva's hit test at the click point (`hitBefore`) — the shape a user would hit;
+   * - the DOM pointer/mouse events that reached the page and their targets, and the Konva mousedown/click
+   *   targets the stage dispatched;
+   * - at the deadline: the hit test again, the element at the point, the node's rect, the selection.
+   */
+  async click(id: string, shift = false, opts: { deadlineMs?: number } = {}) {
+    const pre = await this.page.evaluate((id) => {
+      const w = window as any;
+      const st = w.Konva.stages[0];
+      const node = st.findOne('#' + id);
+      const r = node.getClientRect({ skipStroke: true });
       const c = st.container().getBoundingClientRect();
-      return { x: c.left + r.x + r.width / 2, y: c.top + r.y + r.height / 2 };
+      const p = { x: c.left + r.x + r.width / 2, y: c.top + r.y + r.height / 2 };
+      const describe = (t: any) => (t && t.tagName ? `${t.tagName.toLowerCase()}${t.dataset?.testid ? `[data-testid=${t.dataset.testid}]` : ''}` : String(t));
+      const shapeName = (n: any) => (n ? n.id() || n.name() || n.getClassName() : null);
+      w.__baxterClickProbe = { dom: [] as any[], konva: [] as any[] };
+      if (!w.__baxterClickProbeDom) {
+        w.__baxterClickProbeDom = true;
+        for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click'])
+          window.addEventListener(type, (e: any) => w.__baxterClickProbe?.dom.push({ type, target: describe(e.target), x: e.clientX, y: e.clientY, shift: e.shiftKey, t: Math.round(performance.now()) }), true);
+      }
+      if (st.__baxterClickProbe !== true) {
+        st.__baxterClickProbe = true;
+        st.on('pointerdown.baxterClickProbe mousedown.baxterClickProbe pointerup.baxterClickProbe click.baxterClickProbe', (e: any) => w.__baxterClickProbe?.konva.push({ type: e.type, target: shapeName(e.target), t: Math.round(performance.now()) }));
+      }
+      return { p, hitBefore: shapeName(st.getIntersection({ x: p.x - c.left, y: p.y - c.top })), rect: r, t: Math.round(performance.now()) };
     }, id);
     const before = (await this.stage()).selected;
     if (shift) await this.page.keyboard.down('Shift');
-    await this.page.mouse.click(p.x, p.y);
+    await this.page.mouse.click(pre.p.x, pre.p.y);
     if (shift) await this.page.keyboard.up('Shift');
-    // Wait (≤ 3 s) for the editor to COMMIT the selection the click makes — a plain click selects `id`; a
-    // Shift-click toggles it. Under load the VM's WebKit committed it later than the old fixed 60 ms, and the
-    // next step (an anchor press) then raced an empty selection (1 failure in 159 on 8f509a0's batch A).
+    // Under load the VM's WebKit committed the selection later than the old fixed 60 ms (1 failure in 159 on
+    // 8f509a0's batch A), hence the bounded wait.
     const want = (sel: string[]) => (shift ? sel.includes(id) !== before.includes(id) : sel.includes(id));
-    const deadline = Date.now() + 3_000;
-    while (!want((await this.stage()).selected) && Date.now() < deadline) await this.page.waitForTimeout(20);
+    const deadline = Date.now() + (opts.deadlineMs ?? 3_000);
+    let selected = (await this.stage()).selected;
+    while (!want(selected) && Date.now() < deadline) {
+      await this.page.waitForTimeout(20);
+      selected = (await this.stage()).selected;
+    }
+    if (!want(selected)) {
+      const after = await this.page.evaluate(
+        ({ id, p }) => {
+          const w = window as any;
+          const st = w.Konva.stages[0];
+          const c = st.container().getBoundingClientRect();
+          const node = st.findOne('#' + id);
+          const n = st.getIntersection({ x: p.x - c.left, y: p.y - c.top });
+          const el = document.elementFromPoint(p.x, p.y) as HTMLElement | null;
+          return {
+            hitNow: n ? n.id() || n.name() || n.getClassName() : null,
+            elementAtPoint: el ? `${el.tagName.toLowerCase()}${el.dataset?.testid ? `[data-testid=${el.dataset.testid}]` : ''}` : null,
+            nodeRect: node ? node.getClientRect({ skipStroke: true }) : null,
+            nodeListening: node ? node.listening() && node.getLayer().listening() : null,
+            container: { left: c.left, top: c.top, width: c.width, height: c.height },
+            events: w.__baxterClickProbe,
+            t: Math.round(performance.now()),
+          };
+        },
+        { id, p: pre.p }
+      );
+      throw new ClickSelectionError(id, shift, { expected: shift ? `${id} toggled from ${JSON.stringify(before)}` : `includes ${id}`, before, actual: selected, point: pre.p, hitBefore: pre.hitBefore, clickT: pre.t, ...after });
+    }
     await this.page.waitForTimeout(60);
   }
 
