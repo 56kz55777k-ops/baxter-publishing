@@ -33,6 +33,14 @@ export class ClickSelectionError extends Error {
   }
 }
 
+/** The node never became hittable at its click point; no click was made. */
+export class NodeNotHittableError extends Error {
+  constructor(readonly id: string, readonly diagnostics: Record<string, unknown>) {
+    super(`click(${id}): the node never became hittable at its click point, so it was not clicked — ${JSON.stringify(diagnostics)}`);
+    this.name = 'NodeNotHittableError';
+  }
+}
+
 export class Editor {
   constructor(readonly page: Page, readonly mock: EditorMock, readonly net: Fence, readonly fixture: HarnessFixtureName) {}
 
@@ -148,6 +156,15 @@ export class Editor {
    * - the DOM pointer/mouse events that reached the page and their targets, and the Konva mousedown/click
    *   targets the stage dispatched;
    * - at the deadline: the hit test again, the element at the point, the node's rect, the selection.
+   *
+   * Precondition (the demonstrated cause, run 2026-11-24T00-50-44-300Z-batch-A at 4176c6c): before pressing,
+   * wait (≤ 3 s) until Konva's hit test at the click point returns this node. Konva draws a layer's scene and
+   * hit regions together on its next animation frame; in the VM's WebKit a click right after the editor
+   * loaded once reached the canvas while the hit test there returned no shape (`hitBefore: null`; the stage
+   * dispatched the click to the Stage itself, an empty-canvas click, so nothing was selected) and returned
+   * the node 3 s later. A user cannot click a shape that is not drawn, so the helper waits for it, as
+   * `anchorDrawn` does for anchors. If the node never becomes hittable, it fails clearly (NodeNotHittableError)
+   * WITHOUT clicking. This is a wait before the one click, never a retry.
    */
   async click(id: string, shift = false, opts: { deadlineMs?: number } = {}) {
     const pre = await this.page.evaluate((id) => {
@@ -171,6 +188,7 @@ export class Editor {
       }
       return { p, hitBefore: shapeName(st.getIntersection({ x: p.x - c.left, y: p.y - c.top })), rect: r, t: Math.round(performance.now()) };
     }, id);
+    pre.hitBefore = await this.nodeHittable(id, pre.p, opts.deadlineMs ?? 3_000);
     const before = (await this.stage()).selected;
     if (shift) await this.page.keyboard.down('Shift');
     await this.page.mouse.click(pre.p.x, pre.p.y);
@@ -208,6 +226,26 @@ export class Editor {
       throw new ClickSelectionError(id, shift, { expected: shift ? `${id} toggled from ${JSON.stringify(before)}` : `includes ${id}`, before, actual: selected, point: pre.p, hitBefore: pre.hitBefore, clickT: pre.t, ...after });
     }
     await this.page.waitForTimeout(60);
+  }
+
+  /** Wait (≤ deadlineMs) until Konva's hit test at page point `p` returns node `id`; returns that hit's id. */
+  async nodeHittable(id: string, p: { x: number; y: number }, deadlineMs = 3_000) {
+    const start = Date.now();
+    let last: string | null = null;
+    for (;;) {
+      last = await this.page.evaluate(
+        ({ id, x, y }) => {
+          const st = (window as any).Konva.stages[0];
+          const c = st.container().getBoundingClientRect();
+          const n = st.getIntersection({ x: x - c.left, y: y - c.top });
+          return n ? (n.id() === id ? id : n.id() || n.name() || n.getClassName()) : null;
+        },
+        { id, x: p.x, y: p.y }
+      );
+      if (last === id) return last;
+      if (Date.now() - start > deadlineMs) throw new NodeNotHittableError(id, { point: p, lastHit: last, waitedMs: Date.now() - start });
+      await this.page.waitForTimeout(20);
+    }
   }
 
   /** Live Konva state of an element node and the Transformer, in stage px. */

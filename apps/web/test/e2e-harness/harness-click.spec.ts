@@ -5,10 +5,16 @@
  * selects. The helper must throw ClickSelectionError at its deadline — with the expected and actual
  * selection and what the click hit — instead of letting the next step wait 90 s for an inspector field,
  * and it must not retry the click (one mousedown; a retried Shift-click would toggle twice).
+ *
+ * The demonstrated cause (batch A at 4176c6c, WebKit): the click reached the canvas while Konva's hit test at
+ * the point returned no shape — the layer's hit region was not yet drawn — so the stage took it as an empty-
+ * canvas click. The last two tests reproduce that state deterministically by clearing the layer's hit canvas
+ * (test-only; Konva redraws it on the layer's next draw): the helper must wait for the node to be hittable
+ * before its one click, and must refuse to click at all if it never becomes hittable.
  */
 /* eslint-disable @typescript-eslint/no-explicit-any -- page-script probe records and the diagnostics bag are untyped JSON */
 import { test, expect } from '@playwright/test';
-import { openEditor, expectFenced, ID, ClickSelectionError } from './spec-kit';
+import { openEditor, expectFenced, ID, ClickSelectionError, NodeNotHittableError } from './spec-kit';
 
 async function coverStage(page: import('@playwright/test').Page) {
   await page.evaluate(() => {
@@ -55,5 +61,61 @@ test('control: the same click without the overlay commits the selection and reco
   const probe = await page.evaluate(() => (window as any).__baxterClickProbe);
   expect(probe.konva.some((e: any) => e.type === 'pointerdown' && e.target === ID.rect)).toBe(true);
   expect(probe.konva.some((e: any) => e.type === 'click' && e.target === ID.rect)).toBe(true);
+  expectFenced(ed);
+});
+
+/** Clear the hit region of `id`'s layer (Konva redraws it on the next draw); optionally redraw after `ms`. */
+async function clearHitRegion(page: import('@playwright/test').Page, id: string, redrawAfterMs: number | null) {
+  await page.evaluate(
+    ({ id, ms }) => {
+      const w = window as any;
+      const layer = w.Konva.stages[0].findOne('#' + id).getLayer();
+      layer.getHitCanvas().getContext().clear();
+      w.__baxterRedrawT = null;
+      if (ms !== null)
+        setTimeout(() => {
+          w.__baxterRedrawT = Math.round(performance.now());
+          layer.draw();
+        }, ms);
+    },
+    { id, ms: redrawAfterMs }
+  );
+}
+
+test('DEMONSTRATED CAUSE: a hit region not yet drawn — the helper waits for it, then makes its one click, which selects', async ({ page, context }) => {
+  const ed = await openEditor(page, context, 'basic');
+  await clearHitRegion(page, ID.rect, 600);
+  const hitNow = await page.evaluate((id) => {
+    const st = (window as any).Konva.stages[0];
+    const r = st.findOne('#' + id).getClientRect({ skipStroke: true });
+    const n = st.getIntersection({ x: r.x + r.width / 2, y: r.y + r.height / 2 });
+    return n ? n.id() : null;
+  }, ID.rect);
+  expect(hitNow).toBeNull(); // the state the failing run captured: the shape is there, its hit region is not
+  await ed.click(ID.rect);
+  expect((await ed.stage()).selected).toEqual([ID.rect]);
+  const { probe, redrawT } = await page.evaluate(() => ({ probe: (window as any).__baxterClickProbe, redrawT: (window as any).__baxterRedrawT }));
+  const downs = probe.dom.filter((e: any) => e.type === 'mousedown');
+  expect(downs).toHaveLength(1); // one click, no retry
+  expect(redrawT).not.toBeNull();
+  expect(downs[0].t).toBeGreaterThanOrEqual(redrawT); // pressed only after the hit region was drawn
+  expect(probe.konva.some((e: any) => e.type === 'click' && e.target === ID.rect)).toBe(true);
+  expectFenced(ed);
+});
+
+test('a node that never becomes hittable is never clicked: NodeNotHittableError, no pointer event, no selection', async ({ page, context }) => {
+  const ed = await openEditor(page, context, 'basic');
+  await clearHitRegion(page, ID.rect, null);
+  const t0 = Date.now();
+  const err = await ed.click(ID.rect).then(
+    () => null,
+    (e: unknown) => e
+  );
+  expect(err).toBeInstanceOf(NodeNotHittableError);
+  expect(Date.now() - t0).toBeLessThan(10_000);
+  expect((err as NodeNotHittableError).diagnostics).toMatchObject({ lastHit: null });
+  const probe = await page.evaluate(() => (window as any).__baxterClickProbe);
+  expect(probe.dom).toEqual([]); // the helper did not press
+  expect((await ed.stage()).selected).toEqual([]);
   expectFenced(ed);
 });
