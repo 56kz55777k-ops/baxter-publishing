@@ -1,6 +1,6 @@
 # Native Publishing — Slice D plan
 
-**Status:** **Revision 6 (r6), 2026-11-04, plus stages 2–7 and stage 8A implemented on `slice-d-resize`; stage 8A corrected after Codex's review (§6.14) and again after his fresh review (verifier, §6.15, `43b5061`) and his verifier review (middleware, §6.16, `761e11b`); at the stage 8A review checkpoint. Stage 8A is NOT accepted; Q8 open; stage 8B not authorized.**
+**Status:** **Revision 6 (r6), 2026-11-04, plus stages 2–7 and stage 8A implemented on `slice-d-resize`; stage 8A corrected after Codex's review (§6.14) and again after his fresh review (verifier, §6.15, `43b5061`) and his verifier review (middleware, §6.16, `761e11b`, accepted §0.28); harness click reliability §6.17 (`4176c6c`, `24f8bf4`; a separate intermittent WebKit conflict-test failure is open); at the stage 8A review checkpoint. Stage 8A is NOT accepted; Q8 open; stage 8B not authorized.**
 - **Stage 8A corrections (2026-11-19):** Codex reviewed stage 8A (`b3baf08` + records `d35dc96`): accept after corrections — three P2 findings and one P3 (§0.22). Ben authorized the corrections and verification only (§0.23). Corrected in §6.14 (`ffa85d3` … `3773002`). Open for Ben: Q8 (how AC-18 is measured — the corrected measurement shows Firefox failing both the §8.4 gate and a 55/s cadence in the VM) and Q9 (Codex's cleanup-rule recommendation). **2026-11-22/23: hosted CI green on `fa47f72` (run 45111830113); native-Mac WebKit run by Ben on `3773002`: median 5 ms, ~60 updates/s and frame callbacks/s (§6.14).** Awaiting Codex's correction review. Stage 8B is not authorized.
 - **Stage 8A (2026-11-19):** Ben accepted Codex's review of stage 7 `b596b92` (no findings, §0.20), approved Q5 and authorized **stage 8A only** (§0.21): the local application harness, fixtures, mocked-persistence tests and performance verification. Implemented in §6.13 (`b3baf08`). Stage 8B (production) is not authorized and still needs Q1 and Q6.
 - **Stage 7 (2026-11-18):** Ben accepted Codex's review of stage 6 `d946b2c` (no P1/P2; one P3 evidence label, §0.18) and authorized the R28 label correction and **stage 7 only** (§0.19): D-6 multi-selection border and lock indicators. Implemented in §6.12. Stage 8 (8A harness, 8B production) needs Codex's review, Ben's acceptance and his separate authorization, with its prerequisites (Q5; Q1 and Q6).
@@ -205,6 +205,22 @@ Verdict: accept after corrections; two P2 findings, both reproduced by Codex. Ho
 
 - Fix the two findings, add the regressions, correct the autosave explanation; nothing else. (1) Cancellation restores authoritative model geometry and scale independently of whether React rendered a preview, refreshing the Transformer; from the current document, never stale captured geometry over a newer update. Rect and ellipse, before and after a rendered preview; live position, size/radii and scale asserted with document, history and preview; a later resize still works and a changed release commits once; a real Chromium/Konva regression for the same-task move/Escape, failing before and passing after. (2) Track host lifetime across callback boundaries; tests for unmount inside `onSpaceSync` and `onRefit`, the existing `onResize` case, normal order, deferred refit, exactly-once termination and residual suppression; valid under StrictMode; the injected reproduction distinguished from production behaviour. (3) Correct the autosave explanation in the briefing, test comments and handoff; no autosave behaviour change.
 - **Excluded:** stage 6, merging, deploying, dependency versions, any bundle-allowance increase.
+
+### 0.28 Codex's review of the middleware-verifier correction `761e11b` / `54dea3e` (2026-11-23) — accepted
+
+- **Accepted; the P2 middleware finding is closed.** Codex reran his reproduction on a copy of the real local build: the pristine copy passes, and the middleware and runtime deletions fail as candidate and as baseline. He also checked Next's middleware plugin: the `middleware` and `functions` maps are built from the same `edgeFunctionDefinition`, keyed by `page`, so the shared entry schema is supported by Next's code, not just assumed. Upgrades should revalidate it. A non-empty `matchers` requirement is not to be added.
+- Hosted CI on `54dea3e` passed ([run 45290975056](https://github.com/56kz55777k-ops/baxter-publishing/actions/runs/45290975056): 970 tests; budget +986 B of +1024 B). All checksums match. The browser manifests agree with the reported runs, but 297 is not a clean first pass.
+- **P2 (follow-up, unchanged code):** the harness `click()` silently continues after its 3 s selection deadline. It should fail clearly with diagnostics and have a regression test. The missed selection should be investigated with committed diagnostics in representative single-worker runs, with a regression for any demonstrated cause. No automatic retries; no weakened assertions.
+- **P3:** narrow §6.16's causal claim to "intermittent WebKit selection failure; root cause unconfirmed", keeping the exact run counts and conditions.
+- Full stage 8A acceptance remains pending Q8 and this browser-test reliability issue. Stage 8B stays on hold.
+
+### 0.29 Ben's go-ahead for both follow-ups (2026-11-23)
+
+Ben accepted the middleware fix and agreed both follow-ups, answering "Do both now". The scope offered and accepted:
+- make the click helper fail clearly and investigate the WebKit selection failure — test-harness code only, single-worker runs, no automatic retries, no weakened checks;
+- correct the plan, HANDOFF and briefing wording.
+
+Stage 8B and Q8 are untouched.
 
 ### 0.26 Codex's review of the verifier corrections `43b5061` / `734156c` (2026-11-23) — one further correction
 
@@ -1434,10 +1450,92 @@ Every invalid input is asserted as candidate and as baseline, with its specific 
   - **Batch A rerun alone: 159/159.** So the latest full set is 159 + 69 + 69 = 297/297, but **only after a rerun**. The failed run is preserved.
   - **Focused stress of that test**, WebKit, 4 workers, no other load: **39/40 — one failure** with the same symptom.
   - A further 60/60 ran with an uncommitted diagnostic probe in `click()`; the run is labelled `…UNCOMMITTED-PROBE` and its manifest records the dirty file. No failure occurred, so the cause was not captured.
-  - The app and test code this test runs are identical to `43b5061` and `3773002` (`761e11b` changes only the verifier and its test). This is an **intermittent WebKit test-side race that already existed, about 2 in 100 runs of this test**, not something this change introduced. Fixing it is outside this authorization, so it is left as an open item for Ben: the harness `click()` waits ≤ 3 s for the selection and then continues instead of retrying or failing clearly.
+  - The app and test code this test runs are identical to `43b5061` and `3773002` (`761e11b` changes only the verifier and its test). *Corrected 2026-11-23 after Codex's review (P3):* **intermittent WebKit selection failure; root cause unconfirmed.** `761e11b` does not touch the app or the harness interaction code, so it did not introduce this. The evidence does not establish the cause, rule out product behaviour, or give a stable failure rate: it mixes a loaded full run (1 of 159), a 4-worker stress (1 of 40) and a modified diagnostic run (60/60, not verification of the unmodified commit). At the time, the harness `click()` waited ≤ 3 s for the selection and then continued silently. Followed up in §6.17.
   - Canary contacts 0 and non-loopback `connect()` 0 in every batch.
 - **Performance: not rerun.** The existing evidence keeps its original identities (`3773002`). **Q8 is open.**
 - **Hosted CI:** pending Ben's push (see the delivery).
+
+### 6.17 Stage 8A harness click reliability (2026-11-23/24; awaiting Codex's review — stage 8A NOT accepted)
+
+Agreed by Ben (§0.29) after Codex's review (§0.28). Test code only, in `apps/web/test/e2e-harness/harness.ts` and the new `harness-click.spec.ts`. No product, verifier, recorder, write-gate or performance change.
+
+**1 · The helper fails clearly — `4176c6c`** (tree `27427412…`).
+- `Editor.click()` now throws `ClickSelectionError` at its 3 s deadline instead of continuing. The error carries:
+  - the expected and actual selection;
+  - the click point;
+  - Konva's hit test at the point before the click and at the deadline;
+  - the element at the point;
+  - the node rect and whether it is listening;
+  - the DOM pointer and mouse events, and the Konva pointer and click events, the click produced.
+- Observers are test-side only: capture-phase window listeners and a namespaced stage listener. They never stop or alter an event.
+- The click is never retried.
+- Regressions: a plain click and a Shift-click covered by a test-only overlay each fail in under 10 s with the diagnostics, exactly one mousedown and the right Shift state. A control click selects.
+
+**2 · Investigation with the committed diagnostics, at `4176c6c`.** Focused runs of the earlier failing test (`matrix-grandfather` › "inspector on the 2.5 mm width…", WebKit):
+
+| Run | Result | Note |
+|---|---|---|
+| 4 workers × 100 | 100/100 | — |
+| 1 worker × 60 | 46 passed before interruption | Interrupted by a cloud-environment restart. Its manifest shows two uncommitted documentation files and status `running`, so it is not counted. |
+| 1 worker × 60, rerun | 60/60 | — |
+| 4 workers × 100, two CPU-burning processes alongside | 100/100 | — |
+
+No failure was reproduced in those 306 runs.
+
+The **full matrix at `4176c6c`** then captured a missed selection in a different WebKit test.
+- Batch A was 158/159. The failure was in `matrix-anchors` › "bottom-center…"; batches B, C and D (the new spec) passed.
+- The diagnostics show the click point inside the node's rect.
+- **`hitBefore: null`:** Konva's hit test at that point returned no shape when the click was made.
+- The DOM `pointerdown → click` reached the canvas, and Konva dispatched them to the **Stage**, an empty-canvas click, so nothing was selected.
+- 3 s later, `hitNow` returned the node.
+- **Demonstrated cause, for this failure:** the click was made while the node's hit region was not yet drawn. Konva draws a layer's scene and hit regions together on its next animation frame. The helper aimed from the node's model geometry, not from what was drawn. This is the same class of wait already handled for anchors (`anchorDrawn`, `e5aa3be`).
+- Whether the earlier inspector failures had the same cause is **unconfirmed**: they were not captured with diagnostics, though their symptom (no selection, inspector showing "Page") matches.
+- Product behaviour is not implicated by this capture: a click where nothing is drawn selecting nothing is correct. This is an inference from the hit test, not a recording of the canvas pixels.
+
+**3 · The fix for the demonstrated cause — `24f8bf4`** (tree `0b9ad8f1…`).
+- `click()` first waits (≤ 3 s) until Konva's hit test at the click point returns the node, then makes its one click.
+- If the node never becomes hittable, it throws `NodeNotHittableError` **without clicking**.
+- This is a precondition wait, not a retry; the selection assertion is unchanged.
+- Regressions reproduce the captured state deterministically by clearing the layer's hit canvas (test-only):
+  - **with a redraw after 600 ms:** the helper presses only after the redraw (one mousedown, timestamp ≥ the redraw) and selects;
+  - **with no redraw:** `NodeNotHittableError`, no pointer event, no selection.
+- **On the previous helper (`4176c6c`), the first regression fails in all three browsers** with the same `ClickSelectionError` signature as the captured run (`hitBefore: null`).
+
+**4 · Verification of `24f8bf4`.**
+The paused session (2026-11-24) had run, at `24f8bf4` from a fresh clone (Node 22.23.4, BUILD_IDs: baseline `3IXwaG89lkpvkNl4LaZDe`, default `PjvFQAhn45xNiOz9X4cRj`, `=0` `33QNIyXcstYDjUGyjmt8L`, harness `AnqRiEcA3H0HQmNs-vubi`):
+- typecheck, test typecheck and lint passed; Vitest 49 files, 968 passed + 2 skipped;
+- budget **+986 B of +1024 B** on all three builds;
+- the verifier was OK on real outputs and FAIL on invalid real copies (exit 1, empty stderr);
+- browser batches A, B, C and D passed, and the inspector-test stress (WebKit × 100) passed.
+
+Those runs' console logs are kept. Their run directories were lost with that session's workspace, so their manifests cannot be shown. The bottom-center stress was cut off at 54/100 by the pause.
+
+**Resumed 2026-12-13 in a new cloud environment** (Node 22.23.5; Playwright 1.62.1 with Chromium 151.0.7922.34, Firefox 153.0, WebKit 26.5; 2 × Xeon 2.3 GHz, 8 GB). Fresh clone at `24f8bf4`, fresh `npm ci`, harness build `kTjQXDRoSgvzTm8Jgj0dm`. Every run went through `e2e-harness-run.mjs`, with a manifest at commit `24f8bf4`, clean unless marked:
+
+| Run | Result |
+|---|---|
+| batch A | **159/159** |
+| batch B | **68/69 — FAILED** (see 5) |
+| batch C | 69/69 |
+| batch D (`harness-click`) | 15/15 |
+| stress, WebKit × 100: `matrix-anchors` bottom-center (the test that captured the cause) | **100/100** |
+| stress, WebKit × 100: `matrix-grandfather` inspector (the earlier failing test) | **100/100** |
+| batch B rerun | **68/69 — FAILED**, same test (see 5) |
+
+Canary contacts 0 and non-loopback `connect()` 0 in every traced batch. **No click-selection failure occurred** in this verification.
+
+**5 · A different intermittent WebKit failure, found in this verification — cause not confirmed; not fixed (outside the agreed scope).**
+- **The test:** `matrix-persistence` › "conflict during an active resize: an earlier held save answers 409 mid-gesture → read-only, the resize cancels with zero trace…" failed in WebKit in **both** full batch B runs. It reads the node **60 ms** (a fixed wait) after the read-only banner appears, and found the node still at the preview size (59.5 × 42.09 instead of 40 × 30). The test dates from `b3baf08`. `4176c6c` and `24f8bf4` change only the click helper, which this test uses once at its start to select the rect; they touch neither the failing step, the app nor the cancellation code.
+- **Alone, unmodified:** WebKit × 100 → **100/100**.
+- **With an uncommitted probe** that polls the node every 20 ms for up to 5 s after the banner (labelled `…UNCOMMITTED-PROBE`; its manifest records the dirty file; not verification of the commit):
+  - WebKit × 100 alone: in all 100 runs the node returned to the document geometry, 2–242 ms after the banner (median 10 ms; 7 runs over 60 ms).
+  - One run failed a later line: the size pill still read "59.5 × 42.09 mm" just after the geometry had returned.
+  - Inside full batch B, the WebKit run's first probe read returned only after 201 ms, already restored. Under that load a single read of the page takes about as long as the restore, so the restore time could not be measured more finely.
+- **What this shows:** in every probed run the cancellation did take effect, sometimes later than the test's fixed 60 ms and the pill's display. It does **not** show what happened in the two failed runs, because they were not probed. It is consistent with a fixed-wait timing race in the test under load, but a slow cancel after a 409 is not ruled out.
+- **Two decisions for Ben:**
+  - whether a cancel appearing up to ~0.25 s after the read-only banner in the VM's WebKit is acceptable;
+  - whether to authorize replacing the test's fixed 60 ms waits with a bounded wait for the restored geometry and cleared pill. That would keep the same assertions and add diagnostics on timeout.
+- Until then, the functional matrix at `24f8bf4` is **not clean**: 296/297 in two consecutive full runs in this environment.
 
 ## 7 · Tests (Vitest, jsdom where needed; no new dependencies)
 
