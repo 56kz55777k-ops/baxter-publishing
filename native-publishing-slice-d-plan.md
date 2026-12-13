@@ -1,6 +1,6 @@
 # Native Publishing — Slice D plan
 
-**Status:** **Revision 6 (r6), 2026-11-04, plus stages 2–7 and stage 8A implemented on `slice-d-resize`; stage 8A corrected after Codex's review (§6.14) and again after his fresh review (verifier, §6.15, `43b5061`) and his verifier review (middleware, §6.16, `761e11b`, accepted §0.28); harness click reliability §6.17 (`4176c6c`, `24f8bf4`; a separate intermittent WebKit conflict-test failure is open); at the stage 8A review checkpoint. Stage 8A is NOT accepted; Q8 open; stage 8B not authorized.**
+**Status:** **Revision 6 (r6), 2026-11-04, plus stages 2–7 and stage 8A implemented on `slice-d-resize`; stage 8A corrected after Codex's review (§6.14) and again after his fresh review (verifier, §6.15, `43b5061`) and his verifier review (middleware, §6.16, `761e11b`, accepted §0.28); harness click reliability §6.17 (`4176c6c`, `24f8bf4`; accepted by Codex, §0.30); the WebKit conflict-test correction §6.18 (`6e0d18c`, test code only; awaiting Codex's review); at the stage 8A review checkpoint. Stage 8A is NOT accepted; Q8 open; stage 8B not authorized.**
 - **Stage 8A corrections (2026-11-19):** Codex reviewed stage 8A (`b3baf08` + records `d35dc96`): accept after corrections — three P2 findings and one P3 (§0.22). Ben authorized the corrections and verification only (§0.23). Corrected in §6.14 (`ffa85d3` … `3773002`). Open for Ben: Q8 (how AC-18 is measured — the corrected measurement shows Firefox failing both the §8.4 gate and a 55/s cadence in the VM) and Q9 (Codex's cleanup-rule recommendation). **2026-11-22/23: hosted CI green on `fa47f72` (run 45111830113); native-Mac WebKit run by Ben on `3773002`: median 5 ms, ~60 updates/s and frame callbacks/s (§6.14).** Awaiting Codex's correction review. Stage 8B is not authorized.
 - **Stage 8A (2026-11-19):** Ben accepted Codex's review of stage 7 `b596b92` (no findings, §0.20), approved Q5 and authorized **stage 8A only** (§0.21): the local application harness, fixtures, mocked-persistence tests and performance verification. Implemented in §6.13 (`b3baf08`). Stage 8B (production) is not authorized and still needs Q1 and Q6.
 - **Stage 7 (2026-11-18):** Ben accepted Codex's review of stage 6 `d946b2c` (no P1/P2; one P3 evidence label, §0.18) and authorized the R28 label correction and **stage 7 only** (§0.19): D-6 multi-selection border and lock indicators. Implemented in §6.12. Stage 8 (8A harness, 8B production) needs Codex's review, Ben's acceptance and his separate authorization, with its prerequisites (Q5; Q1 and Q6).
@@ -205,6 +205,30 @@ Verdict: accept after corrections; two P2 findings, both reproduced by Codex. Ho
 
 - Fix the two findings, add the regressions, correct the autosave explanation; nothing else. (1) Cancellation restores authoritative model geometry and scale independently of whether React rendered a preview, refreshing the Transformer; from the current document, never stale captured geometry over a newer update. Rect and ellipse, before and after a rendered preview; live position, size/radii and scale asserted with document, history and preview; a later resize still works and a changed release commits once; a real Chromium/Konva regression for the same-task move/Escape, failing before and passing after. (2) Track host lifetime across callback boundaries; tests for unmount inside `onSpaceSync` and `onRefit`, the existing `onResize` case, normal order, deferred refit, exactly-once termination and residual suppression; valid under StrictMode; the injected reproduction distinguished from production behaviour. (3) Correct the autosave explanation in the briefing, test comments and handoff; no autosave behaviour change.
 - **Excluded:** stage 6, merging, deploying, dependency versions, any bundle-allowance increase.
+
+### 0.30 Codex's review of the click-reliability correction `24f8bf4` / `073834c` (2026-12-13) — accepted
+
+Codex accepted the click-helper correction at `24f8bf4` and the wording correction through `073834c` (reviewed range from `54dea3e`):
+- **Closed:** the click-helper P2 (the helper checks the intended Konva hit target before pressing, presses once, then checks the committed selection; each wait has its own 3 s limit; the delayed-redraw regression reproduces the captured state; the no-redraw case expects zero clicks) and the documentation P3 (the earlier uninstrumented inspector failures stay unattributed, as the records now say).
+- **Hosted CI passed on `073834c`:** [run 49073535018](https://github.com/56kz55777k-ops/baxter-publishing/actions/runs/49073535018), 970 tests. This supersedes the "pending CI" note in §6.17.
+- **Evidence audit:** all five delivery checksums and all 658 archive digests matched; December manifests matched their results JSON; A + B + C = 296/297 with either batch B attempt, D 15/15, 311/312 overall; both click stresses 100/100; the modified conflict probe 99/100 (the pill assertion).
+- **Suggestion, not done:** rename `clickT` in the click diagnostics to `precheckT`, or use the recorded mousedown time — the current value is taken before the hit-target wait and can predate the press by seconds.
+- **Open P2 — conflict cancellation under WebKit:** both clean batch B attempts at `24f8bf4` failed the geometry comparison at `matrix-persistence.spec.ts` line 81 (preview 59.5 × 42.09 instead of 40 × 30). An isolated 100/100 series does not resolve them. The probe's times are test-side observation times, not cancellation or paint times. `SpreadStage.tsx` cancels in a React effect after `readOnly` changes, so the banner can be seen before the effect and the cleanup finish — consistent with the evidence, without establishing the cause of both failures. Codex recommended a test-only correction (§0.31).
+
+### 0.31 Ben's authorization: the WebKit conflict-test correction only (2026-12-13)
+
+Ben accepted Codex's review (§0.30) and authorized the conflict-test correction and investigation only. Decisions:
+- **Observation time:** restoration may be *observed* up to about 250 ms after the banner on this slow VM. This is provisional, for tests only, and not a product threshold. Observation time is not cancellation time.
+- **A bounded state wait** is authorized, initially **1 s**.
+- **The cancellation contract is unchanged:** no commit, no history entry, no extra save.
+
+Required:
+- **Correct the test.** After the banner, poll — together, one browser evaluation per sample, 1 s deadline — for the complete geometry (position, dimensions and scale), the pill gone and the handles absent. On timeout report expected and actual geometry, pill and handles remaining, the first and last states, browser timestamps, elapsed time, extra writes and the session/selection state. Keep every existing check; do not weaken equality, raise unrelated timeouts or add retries.
+- **A separate immediate-input regression:** an active resize with a changed preview → 409 → read-only detected → continue the drag and release at once → no commit, no extra PUT, no history or document change, eventual restoration including scale, later edits ineffective. A deterministic browser-side variant if real input cannot reach the interval, with real-input coverage kept separately. If a product seam would be needed, explain and return for review.
+- **Negative controls** in disposable scratch copies, each against a passing unmodified control: geometry never restores; wrong position, dimensions or scale; the pill remains after the geometry restores; handles remain; the resize commits after the conflict; an additional save after the 409; a delayed but successful restore within the window passes. Real versus synthetic coverage documented.
+- **Investigate** read-only taking effect, the session cancel, the geometry restore, pill and handle removal, and the automation's observation time. No root cause claimed without evidence. If the editor can commit, change the document, create history or save after read-only, that is a product defect: report it to Ben and Codex before any product change. Test-harness and test code only.
+- **Verification** on the final commit: focused tests, the full unit suite, typechecks, lint, builds, budget, the harness-exclusion checks and the verifier regressions; the harness build from the final code; the scenario in Chromium, Firefox and WebKit; WebKit × ≥ 100 of the corrected test and the immediate regression repeated in WebKit; full batch B ≥ 2 times under the original conditions; the full matrix with the click suite and the new tests, reporting the actual new totals; every failure kept; diagnostic runs separate from clean ones; hosted CI on the final or a code-equivalent docs head (pushing authorized; merge and deployment are not).
+- **Unchanged:** Q8 (AC-18, thresholds, reference machine, browser gating, fps interpretation, the timing recorder, performance policy), Q1/Q6/Q9, stage 8B, dependencies and lockfile, CI policy, the bundle allowance, production access of any kind.
 
 ### 0.28 Codex's review of the middleware-verifier correction `761e11b` / `54dea3e` (2026-11-23) — accepted
 
@@ -1536,6 +1560,95 @@ Canary contacts 0 and non-loopback `connect()` 0 in every traced batch. **No cli
   - whether a cancel appearing up to ~0.25 s after the read-only banner in the VM's WebKit is acceptable;
   - whether to authorize replacing the test's fixed 60 ms waits with a bounded wait for the restored geometry and cleared pill. That would keep the same assertions and add diagnostics on timeout.
 - Until then, the functional matrix at `24f8bf4` is **not clean**: 296/297 in two consecutive full runs in this environment.
+- *Added 2026-12-13:* both decided by Ben (§0.31) — observation up to ~250 ms is provisional and for tests only; a bounded 1 s state wait is authorized. Corrected in §6.18 (`6e0d18c`). Hosted CI for `073834c` passed (run 49073535018, §0.30).
+
+### 6.18 Stage 8A WebKit conflict-test correction (2026-12-13; awaiting Codex's review — stage 8A NOT accepted)
+
+Authorized by Ben (§0.31) after Codex's review (§0.30). **Test code only**: `apps/web/test/e2e-harness/harness.ts` and `matrix-persistence.spec.ts`. No product, verifier, recorder, write-gate, performance, dependency or CI change. Commit **`6e0d18c`** (`6e0d18cdc13db2d83311935428aa1bfff1ba67a2`, tree `87c482b7…`), parent `073834c`.
+
+**1 · The two original failures (recorded in §6.17 item 5).** Full batch B at `24f8bf4`, WebKit, 2026-12-13, runs `2026-12-13T05-13-09-736Z-batch-B` and `…05-39-39-106Z-batch-B-rerun`: both failed the geometry comparison at `matrix-persistence.spec.ts` line 81 — the node still at the preview 59.5 × 42.09 instead of 40 × 30, read once after a fixed 60 ms wait following the read-only banner. Both are kept in the evidence.
+
+**2 · Observation time is not cancellation time.** What a test sees is when its own read of the page returned, not when the editor cancelled or when the browser painted. Under load one read of the page took about as long as the restore itself (§6.17). The browser-side timeline below narrows this, but it is still observation: geometry changes that touch no DOM node are seen only at the next animation frame (about 5–6 frames per second in this VM's WebKit), so the geometry times are upper bounds. Pill removal is seen by a DOM observer, at the end of the task that removed it.
+
+**3 · The correction (`6e0d18c`).**
+- **`Editor.waitForConflictRestore(id, expected, { deadlineMs = 1000, putsBefore })`** replaces the fixed 60 ms wait after the banner. Every 20 ms it takes one browser evaluation (`conflictSample`) returning, together: the node's geometry (x, y, width and height, or radii, and scaleX/scaleY), the size-pill text, the Transformer's node count (handles), the banner, the selection and `performance.now()`. It succeeds only when, in the same sample, the geometry equals the expected geometry exactly (same keys, `Object.is` on every value), the pill is absent and there are no handles. At 1 s it throws **`ConflictRestoreError`** with: deadline, elapsed time, expected geometry, the first and last samples (with browser timestamps and selection), the sample count, which conditions failed (geometry, pill, handles), the writes made after the 409, all PUTs, and the browser timeline. No retry; no other timeout changed.
+- **`installConflictTimeline` / `conflictTimeline` / `summarizeConflictTimeline`** (diagnostics only, observing, never altering): a DOM mutation observer plus an animation-frame loop record each change of banner, pill, handles and geometry with browser timestamps, and the window `mousemove`/`mouseup` events with `isTrusted`.
+- **The conflict test** keeps every earlier check (geometry equal to the pre-resize geometry, pill null, the drag continued and released doing nothing, handles 0, a later drag and keys ineffective, no PUT for 3.5 s, PUTs `[409]`, revision 2, the stored rect, `expectFenced`) and adds an explicit `handles === 0` after the wait. Its earlier 60 ms wait *before* the conflict (letting the preview render) is unchanged.
+- **New: "IMMEDIATE REAL INPUT after the conflict…"** — active resize, preview changed (polled ≤ 3 s), 409; as soon as the banner is attached, one real `mouse.move` and `mouse.up`, without waiting. Then: eventual restore (same wait), geometry equal, a later drag plus ArrowRight and Delete ineffective, handles 0, no PUT for 3.5 s, PUTs `[409]`, revision 2, stored rect unchanged (x 20, 40 × 30), live geometry equal, `expectFenced`. It records whether the release reached the page before the cleanup (`releasedBeforeCleanup`).
+- **New: "IMMEDIATE SYNTHETIC INPUT after the conflict (deterministic, browser-side)"** — the same scenario, except that a DOM mutation observer, in the same task that inserts the banner, records the state and dispatches a window `mousemove` (buttons 1) and `mouseup`. It asserts the interval was really hit: at that moment the Transformer is still transforming and the pill still shown. Then the same post-conditions as the real-input test.
+- **History is not observable from the harness**, and adding a seam would be a product change, so none was added. The reducer creates a history entry only together with a document change (`COMMIT`), so "document and stored revision unchanged" stands in for "no history entry". This is stated in the test.
+
+**4 · Investigation (committed `6e0d18c`, WebKit, 4 workers, clean manifests; harness build `kTjQXDRoSgvzTm8Jgj0dm` — made from `24f8bf4`, whose application code is identical to `6e0d18c`; the commits differ only in test files).** Times are milliseconds after the banner appeared, from the browser timeline:
+
+| Run | Result | Handles gone | Geometry restored (min / median / p95 / max) | Pill gone (median / max) | At the banner (all runs) |
+|---|---|---|---|---|---|
+| corrected conflict test × 100 | **100/100** | 0 ms in all 100 | 9 / 26 / 177 / **409** | 27 / 409 | handles 0, pill shown, geometry still the preview |
+| real immediate input × 100 | **100/100** | 0 ms | 8 / 34 / 172 / 271 | 35 / 271 | same |
+| synthetic immediate input × 100 | **100/100** | 0 ms | 8 / 24 / 53 / 86 | 24 / 86 | same; transforming true, pill shown when the synthetic release fired |
+
+Playwright-side wait in the corrected test: 3 / 21 / 234 ms (min / median / max).
+
+What this establishes:
+- **The handles go in the same render as the banner** (0 ms in all 300 runs): the `resizeTarget` memo returns null when read-only.
+- **Geometry and pill go later, close together** (medians 26 and 27 ms; the same 409 ms maximum), up to 409 ms after the banner — beyond Ben's provisional ~250 ms observation figure, within the 1 s test window. This is consistent with the cancel running in a passive React effect after the read-only render (`SpreadStage.tsx` ~145–148) on a slow VM, but the timeline does not separate "effect ran" from "frame drawn", so **the cause of the delay is not confirmed**.
+- **Real input mostly misses the interval:** the real release reached the page after the cleanup in 98 of 100 runs; in **2 of 100 it arrived before the cleanup** — and those passed too (no commit, no save). The synthetic test hits the interval in **every** run (100/100: release dispatched while transforming, pill shown, geometry still the preview) and passed.
+- **No product defect found.** Neither a commit, a document change nor a save after read-only occurred in any run. The code agrees: the reducer's `COMMIT` returns the state unchanged when the save phase is terminal (409), and autosave treats a read-only document as not dirty; the autosave scheduler also stops after a 409.
+- **The two original failures are not reproduced or explained individually** — they were not instrumented. They match the observed restore delay exceeding the old test's 60 ms; a slower path is not excluded.
+
+**5 · Negative controls** (scratch clone `/tmp/neg` at `6e0d18c`; one product modification each, harness rebuilt each time; WebKit and Chromium; the three tests above — M = conflict test, R = real immediate, S = synthetic immediate; every diff, build log, console and run directory kept):
+
+| Control (modification) | M | R | S | Failure attribution |
+|---|---|---|---|---|
+| none (control) | pass | pass | pass | — |
+| never restores (read-only cancel effect removed) | **fail** | pass | pass | M: `ConflictRestoreError`, geometry still 59.5 × 42.09, pill shown. In R and S the user's own release ends the session and restores the node at the `mouseup` (timeline). |
+| wrong position (x + 0.5 after the cancel restore) | **fail** | **fail** | pass | x 21 vs 20.5 |
+| wrong dimensions, attempts 1–3 | — / pass / pass | | | Attempt 1 (width + 1 written with `any`) failed the build's lint: nothing ran. Attempts 2 and 3 (width + 1 written on the live node at the cancel restore, immediately or on a 0 ms timer) **did not produce a wrong size**: every geometry check in all six runs saw 40. `ElementsLayer` passes the preview geometry as props, so React re-renders the element from the model when the preview ends ("restores the model's on cancel"), overwriting the injected width. A modification that did not create the defect proves nothing either way; kept and reported. |
+| wrong dimensions, attempt 4 (`ElementsLayer` renders the element 1 mm wider after its preview ends) | **fail** | **fail** | **fail** | width 41 vs 40 |
+| wrong scale (scaleX 1.01 after the cancel restore) | **fail** | **fail** | pass | scaleX 1.01 vs 1 |
+| pill stays (stale pill while read-only) | **fail** | **fail** | **fail** | geometry restored, pill "59.5 × 42.09 mm" |
+| handles stay (`resizeTarget` ignores read-only) | **fail** | **fail** | **fail** | geometry restored, handles 1 |
+| commits after the conflict (reducer's read-only guard removed) | pass | pass | **fail** | S: geometry 67.19 × 34.59 — the committed release. M releases after the cancel and R's release arrived after it, so only S reaches the interval. |
+| extra save, attempt 1 (guard removed + autosave ignores read-only) | pass | pass | **fail** | S fails on the commit (geometry), not on a save: the scheduler's own stop after the 409 prevented any save, so this did not isolate the save path. |
+| extra save, attempt 2 (autosave ignores read-only + the scheduler carries on after a 409) | **fail** | **fail** | **fail** | `expectNoPutsFor`: 1 PUT after the 409 |
+| restore delayed 400 ms (succeeds inside the window) | pass | pass | pass | — the **original 60 ms test from `24f8bf4`** (run alongside) **fails** in both browsers with the batch B signature (59.5 × 42.09) |
+| restore delayed 1500 ms (beyond the window) | **fail** | pass | pass | M: `ConflictRestoreError`; R and S restore at the release; the original test fails |
+
+Real and synthetic coverage: M and R use real Playwright input; S's release is a dispatched DOM event (untrusted) and is the only test that deterministically exercises "release while read-only but before the cancel". The handles, pill, geometry and extra-save conditions are each detected by real-input tests; the commit-after-conflict condition only by S.
+
+**6 · Final verification of `6e0d18c`** (fresh clone from GitHub plus `6e0d18c` fetched from the working clone; fresh `npm ci`; Node 22.23.5; no `.env*` apart from `.env.example`; no production credentials; run sequentially with nothing else running):
+- **Checks:** typecheck, test typecheck and lint pass. Vitest **49 files, 968 passed, 2 skipped (970)** — unchanged, since this commit adds browser tests only.
+- **Builds** (build exit 0, budget exit 0 each): baseline `b596b92` in its own clone (`Dd4YbF28gyjQz2Xa_rJUy`), default with the flag absent (`Q3KNr1FdiaqVr1Xo_5CU9`), `=0` (`g1qaV_DlGO75UJgLJyMuC`). Budget PASS **+986 B of +1024 B** on all three; the allowance is unchanged.
+- **Verifier on real outputs:** default and `=0` against the baseline → `VERDICT OK`; the baseline alone → OK; empty inputs → FAIL (14 and 28 errors). Real-copy failures (exit 1, empty stderr), each as candidate and as baseline: `null` build manifest, `false` app-build manifest, pages manifest removed, middleware executable removed, edge runtime removed, `middleware["/"] = null`. The harness build (`84HkFuE_z8SlaM53K-1Wq`, from `6e0d18c`) → OK in harness mode, FAIL in default mode.
+- **Default server:** the four fixture URLs and the encoded traversal → **404**, identical sizes to the baseline. Eight of nine page bodies equal the baseline with build hashes masked; `/sign-in` differed only in its server-action id and one webpack module number (both build-generated identifiers); with those also masked, all nine are equal. Both comparisons are kept.
+- **Browser runs**, all through `e2e-harness-run.mjs` on the harness build `84HkFuE_z8SlaM53K-1Wq`, manifests at commit `6e0d18c`, tree `87c482b7`, clean; Chromium 151.0.7922.34, Firefox 153.0, WebKit 26.5; 4 workers; strace on:
+
+| Run | Result | Restore after the banner, browser timeline (min / median / p95 / max) |
+|---|---|---|
+| the conflict scenario (3 tests) in Chromium, Firefox and WebKit | **9/9** | — |
+| WebKit × 100, corrected conflict test | **100/100** | 7 / 33 / 175 / 345 ms; handles 0 ms in all |
+| WebKit × 50, real immediate input | **50/50** | 5 / 30 / 146 / 173 ms; the release arrived after the cleanup in all 50 |
+| WebKit × 50, synthetic immediate input | **50/50** | 6 / 21 / 48 / 68 ms; release dispatched inside the interval in all 50 |
+| **batch B, first** (original conditions) | **75/75** | WebKit conflict test restored 64 ms after the banner |
+| **batch B, second** | **75/75** | WebKit conflict test restored 187 ms after the banner |
+| batch A | **159/159** | — |
+| batch C | **69/69** | — |
+| batch D (`harness-click`) | **15/15** | — |
+
+  **Full matrix: 159 + 75 + 69 + 15 = 318/318** on the first attempt of every batch (batch B is 75, not 69: the two new tests × three browsers). No failure occurred in this verification, so none is retained from it; the earlier failures (the two batch B runs at `24f8bf4`) are kept.
+- Canary contacts 0 in every run. The server's `connect()` log is empty in every run (batch C's log holds only five SIGPIPE signal lines, no `connect()`).
+- Under batch load the WebKit restore was observed at 64 and 187 ms after the banner — both beyond the old fixed 60 ms read, inside the new 1 s window. This is consistent with the two original failures but does not prove their cause.
+- **Performance: not rerun. Q8 is open.**
+- **Hosted CI:** pending Ben's push.
+
+**7 · Limitations, exactly.**
+- The browser timeline is observation: geometry is seen at the next animation frame (upper bound), so neither cancellation time nor paint time is measured.
+- Real input reached the post-banner interval in only 2 of 150 real-input runs here; the commit-after-conflict control is caught only by the synthetic test, whose release is an untrusted DOM event, not native input.
+- "No history entry" is asserted through "document and stored revision unchanged" (no harness seam for history).
+- `waitForConflictRestore` returns at the first good sample. A later drift away from the restored state is caught only by the test's later geometry checks (after the release and after the 3.5 s no-save window), not by the wait itself.
+- The two original batch B failures were not instrumented; their individual cause stays unconfirmed.
+- The investigation runs (§6.18.4) used a harness build made from `24f8bf4`; application code is identical, and the final verification used a build from `6e0d18c`.
+- `npx playwright --version` in the verification script ran before `npm ci` and so reported the latest published Playwright (1.63.0), not the project's; the run manifests record the version actually used (1.62.1). No dependency or lockfile changed.
+- Codex's `clickT` naming suggestion (§0.30) was not applied: outside this authorization.
 
 ## 7 · Tests (Vitest, jsdom where needed; no new dependencies)
 
