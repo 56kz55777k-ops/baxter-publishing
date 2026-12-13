@@ -41,6 +41,14 @@ export class NodeNotHittableError extends Error {
   }
 }
 
+/** After a conflict, the node did not return to the document within the deadline (see waitForConflictRestore). */
+export class ConflictRestoreError extends Error {
+  constructor(readonly id: string, readonly diagnostics: Record<string, unknown>) {
+    super(`conflict restore(${id}): not restored within ${diagnostics.deadlineMs} ms — ${JSON.stringify(diagnostics)}`);
+    this.name = 'ConflictRestoreError';
+  }
+}
+
 export class Editor {
   constructor(readonly page: Page, readonly mock: EditorMock, readonly net: Fence, readonly fixture: HarnessFixtureName) {}
 
@@ -264,6 +272,167 @@ export class Editor {
       const fits = !handles || (Math.abs(handles.x - nb.x) < 0.5 && Math.abs(handles.y - nb.y) < 0.5 && Math.abs(handles.width - nb.width) < 0.5 && Math.abs(handles.height - nb.height) < 0.5);
       return { kind: n.getClassName() as string, geom, attached, fits, rect: { x: nb.x, y: nb.y, width: nb.width, height: nb.height } };
     }, id);
+  }
+
+  /**
+   * One browser-side sample of everything the conflict-cancellation checks need, taken in ONE evaluation so
+   * the values describe the same moment: the node's live geometry (position, size or radii, scale), whether
+   * the size pill is shown and its text, how many nodes the Transformer holds (resize handles), the read-only
+   * banner, the selection, and the browser's clock (`performance.now()`).
+   */
+  async conflictSample(id: string) {
+    return this.page.evaluate((id) => {
+      const st = (window as any).Konva.stages[0];
+      const n = st.findOne('#' + id);
+      const tr = st.findOne('Transformer');
+      const isRect = n.getClassName() === 'Rect';
+      const geom = isRect
+        ? { x: n.x(), y: n.y(), width: n.width(), height: n.height(), scaleX: n.scaleX(), scaleY: n.scaleY() }
+        : { x: n.x(), y: n.y(), radiusX: n.radiusX(), radiusY: n.radiusY(), scaleX: n.scaleX(), scaleY: n.scaleY() };
+      const w = document.querySelector('[data-testid="spread-stage"]') as HTMLElement;
+      return {
+        t: Math.round(performance.now() * 10) / 10,
+        geom,
+        pill: document.querySelector('[data-testid="size-readout"]')?.textContent ?? null,
+        handles: tr ? tr.nodes().length : 0,
+        banner: !!document.querySelector('[data-testid="read-only-banner"]'),
+        selected: (w.dataset.selectedIds ?? '').split(' ').filter(Boolean),
+      };
+    }, id);
+  }
+
+  /**
+   * Test-side browser timeline for the conflict-cancellation scenario (diagnostics only; observes, never
+   * alters). Records, with browser timestamps, every change of {read-only banner, size pill, Transformer
+   * nodes (handles), the node's live geometry} — sampled on every DOM mutation (a MutationObserver: its
+   * callback runs at the end of the task that mutated the DOM) and on every animation frame — plus the
+   * window mousemove/mouseup events that reach the page. Read it with `conflictTimeline()`.
+   */
+  async installConflictTimeline(id: string) {
+    await this.page.evaluate((id) => {
+      const w = window as any;
+      const st = w.Konva.stages[0];
+      const tl = { entries: [] as any[], events: [] as any[], stopped: false };
+      w.__baxterConflictTimeline?.stop?.();
+      let last = '';
+      const snap = (cause: string) => {
+        const n = st.findOne('#' + id);
+        const tr = st.findOne('Transformer');
+        const geom = n.getClassName() === 'Rect'
+          ? { x: n.x(), y: n.y(), width: n.width(), height: n.height(), scaleX: n.scaleX(), scaleY: n.scaleY() }
+          : { x: n.x(), y: n.y(), radiusX: n.radiusX(), radiusY: n.radiusY(), scaleX: n.scaleX(), scaleY: n.scaleY() };
+        const state = {
+          banner: !!document.querySelector('[data-testid="read-only-banner"]'),
+          pill: document.querySelector('[data-testid="size-readout"]')?.textContent ?? null,
+          handles: tr ? tr.nodes().length : 0,
+          geom,
+        };
+        const key = JSON.stringify(state);
+        if (key !== last) {
+          last = key;
+          tl.entries.push({ t: Math.round(performance.now() * 10) / 10, cause, ...state });
+        }
+      };
+      const mo = new MutationObserver(() => snap('mutation'));
+      mo.observe(document.body, { subtree: true, childList: true, characterData: true });
+      const onEvent = (e: MouseEvent) => tl.events.push({ type: e.type, t: Math.round(performance.now() * 10) / 10, x: e.clientX, y: e.clientY, trusted: e.isTrusted });
+      window.addEventListener('mousemove', onEvent, true);
+      window.addEventListener('mouseup', onEvent, true);
+      const frame = () => {
+        if (tl.stopped) return;
+        snap('frame');
+        requestAnimationFrame(frame);
+      };
+      (tl as any).stop = () => {
+        tl.stopped = true;
+        mo.disconnect();
+        window.removeEventListener('mousemove', onEvent, true);
+        window.removeEventListener('mouseup', onEvent, true);
+      };
+      w.__baxterConflictTimeline = tl;
+      snap('install');
+      requestAnimationFrame(frame);
+    }, id);
+  }
+
+  /** The recorded timeline (see installConflictTimeline); stops recording when `stop` is true. */
+  async conflictTimeline(stop = false): Promise<{ entries: any[]; events: any[] } | null> {
+    return this.page.evaluate((stop) => {
+      const tl = (window as any).__baxterConflictTimeline;
+      if (!tl) return null;
+      if (stop) tl.stop();
+      return { entries: tl.entries, events: tl.events };
+    }, stop);
+  }
+
+  /**
+   * Order of the observable steps after the conflict, from the browser timeline (browser ms): the banner
+   * in the DOM, the handles gone (Transformer empty), the node back at `expected`, the pill gone. Each is the
+   * first timeline entry, at or after the banner, where it holds. null = not observed while recording.
+   */
+  summarizeConflictTimeline(tl: { entries: any[]; events: any[] } | null, expectedGeom: object) {
+    if (!tl) return null;
+    const exp = JSON.stringify(expectedGeom);
+    const i0 = tl.entries.findIndex((e) => e.banner);
+    const after = i0 < 0 ? [] : tl.entries.slice(i0);
+    const at = (f: (e: any) => boolean) => after.find(f)?.t ?? null;
+    const banner = i0 < 0 ? null : tl.entries[i0].t;
+    return {
+      banner,
+      handlesGone: at((e) => e.handles === 0),
+      geometryRestored: at((e) => JSON.stringify(e.geom) === exp),
+      pillGone: at((e) => e.pill === null),
+      allClean: at((e) => e.handles === 0 && e.pill === null && JSON.stringify(e.geom) === exp),
+      atBanner: i0 < 0 ? null : { handles: tl.entries[i0].handles, pill: tl.entries[i0].pill, geomRestored: JSON.stringify(tl.entries[i0].geom) === exp },
+      mouseup: tl.events.find((e) => e.type === 'mouseup')?.t ?? null,
+      entries: tl.entries.length,
+    };
+  }
+
+  /**
+   * After a conflict made the editor read-only: wait (bounded, default 1 s — a TEST SYNCHRONIZATION limit, not
+   * an editor performance requirement) until, in one sample, the node's live geometry equals `expected`
+   * exactly (every key, scale included), the size pill is gone and the Transformer holds no node (no
+   * handles). On expiry, throws ConflictRestoreError with the expected and first/last observed states,
+   * browser timestamps, the elapsed observation time, writes after `putsBefore`, the selection and the
+   * browser timeline if one was installed. Never retries anything; it only observes.
+   */
+  async waitForConflictRestore(id: string, expectedGeom: object, opts: { deadlineMs?: number; putsBefore?: number } = {}) {
+    const deadlineMs = opts.deadlineMs ?? 1_000;
+    const expected = expectedGeom as Record<string, number>;
+    const start = Date.now();
+    const same = (g: Record<string, number>) => {
+      const ka = Object.keys(expected).sort();
+      const kb = Object.keys(g).sort();
+      return ka.length === kb.length && ka.every((k, i) => k === kb[i] && Object.is(g[k], expected[k]));
+    };
+    const ok = (x: Awaited<ReturnType<Editor['conflictSample']>>) => same(x.geom as unknown as Record<string, number>) && x.pill === null && x.handles === 0;
+    const first = await this.conflictSample(id);
+    let last = first;
+    let samples = 1;
+    while (!ok(last)) {
+      if (Date.now() - start > deadlineMs) {
+        const timeline = await this.conflictTimeline();
+        throw new ConflictRestoreError(id, {
+          deadlineMs,
+          elapsedMs: Date.now() - start,
+          expected,
+          first,
+          last,
+          samples,
+          geometryRestored: same(last.geom as unknown as Record<string, number>),
+          pillRemains: last.pill,
+          handlesRemain: last.handles,
+          writesAfter: opts.putsBefore === undefined ? null : this.mock.puts.slice(opts.putsBefore).map((w) => w.status),
+          puts: this.mock.puts.map((w) => w.status),
+          timeline,
+        });
+      }
+      await this.page.waitForTimeout(20);
+      last = await this.conflictSample(id);
+      samples++;
+    }
+    return { first, last, samples, elapsedMs: Date.now() - start, browserMs: Math.round((last.t - first.t) * 10) / 10 };
   }
 
   /** Rendered selection/lock chrome, through Konva. */
