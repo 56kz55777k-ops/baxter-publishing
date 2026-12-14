@@ -99,15 +99,23 @@ describe('documentReducer — transaction log semantics (contract #24, amendment
 
   it('conflict is terminal: commits and save-state changes are ignored until reload', () => {
     let s = freshState();
+    s = documentReducer(s, { type: 'COMMIT', nextDoc: withElementOnPage(s.doc, 3), selection: [], label: 'before the conflict' });
     s = documentReducer(s, { type: 'SAVE_CONFLICT', serverRevision: 7 });
     expect(s.savePhase).toBe('conflict');
     expect(s.conflictServerRevision).toBe(7);
     expect(selectReadOnly(s)).toBe(true);
 
     const frozenDoc = s.doc;
+    const frozenHistory = s.history;
+    const frozenFuture = s.future;
+    const beforeCommit = s;
     const next = withElementOnPage(s.doc, 1);
     s = documentReducer(s, { type: 'COMMIT', nextDoc: next, selection: [], label: 'blocked' });
+    expect(s).toBe(beforeCommit); // the blocked commit returns the unchanged state object
     expect(s.doc).toBe(frozenDoc);
+    expect(s.history).toBe(frozenHistory); // no history entry
+    expect(s.history).toHaveLength(1);
+    expect(s.future).toBe(frozenFuture);
 
     s = documentReducer(s, { type: 'SAVED', revision: 9, sentDoc: next });
     expect(s.savePhase).toBe('conflict'); // a late response never revives the session

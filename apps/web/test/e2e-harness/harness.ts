@@ -15,6 +15,7 @@ import { expect, type Page, type BrowserContext } from '@playwright/test';
 import type { EditorDoc } from '@baxter/domain';
 import { EditorMock, fence, type Fence } from './mock';
 import { fixtureDoc, type HarnessFixtureName } from './fixtures';
+import { boundedDiagnostic, pollUntilDeadline, realClock, type DeadlineClock } from './support/conflict-deadline';
 
 export type Anchor = 'top-left' | 'top-center' | 'top-right' | 'middle-left' | 'middle-right' | 'bottom-left' | 'bottom-center' | 'bottom-right';
 export const ANCHORS: Anchor[] = ['top-left', 'top-center', 'top-right', 'middle-left', 'middle-right', 'bottom-left', 'bottom-center', 'bottom-right'];
@@ -393,46 +394,56 @@ export class Editor {
    * After a conflict made the editor read-only: wait (bounded, default 1 s — a TEST SYNCHRONIZATION limit, not
    * an editor performance requirement) until, in one sample, the node's live geometry equals `expected`
    * exactly (every key, scale included), the size pill is gone and the Transformer holds no node (no
-   * handles). On expiry, throws ConflictRestoreError with the expected and first/last observed states,
-   * browser timestamps, the elapsed observation time, writes after `putsBefore`, the selection and the
-   * browser timeline if one was installed. Never retries anything; it only observes.
+   * handles). The deadline is fixed once at entry on a monotonic clock and bounds every browser read and
+   * pause (support/conflict-deadline.ts): a clean sample must complete strictly before it; a clean sample
+   * completing at or after it, a read still pending at it, or a read error is a failure. On failure, throws
+   * ConflictRestoreError with the expected and first/last completed states (or `noSampleCompleted`), browser
+   * timestamps, the elapsed observation time, whether a read was pending, which conditions failed, writes
+   * after `putsBefore`, the selection and the browser timeline if one was installed — read under its own
+   * short bound (`timelineStatus`), never blocking the failure. Never retries anything; it only observes.
+   * `clock` exists for the deterministic tests.
    */
-  async waitForConflictRestore(id: string, expectedGeom: object, opts: { deadlineMs?: number; putsBefore?: number } = {}) {
+  async waitForConflictRestore(
+    id: string,
+    expectedGeom: object,
+    opts: { deadlineMs?: number; putsBefore?: number; clock?: DeadlineClock; diagnosticMs?: number } = {},
+  ) {
     const deadlineMs = opts.deadlineMs ?? 1_000;
+    const clock = opts.clock ?? realClock;
     const expected = expectedGeom as Record<string, number>;
-    const start = Date.now();
+    type Sample = Awaited<ReturnType<Editor['conflictSample']>>;
     const same = (g: Record<string, number>) => {
       const ka = Object.keys(expected).sort();
       const kb = Object.keys(g).sort();
       return ka.length === kb.length && ka.every((k, i) => k === kb[i] && Object.is(g[k], expected[k]));
     };
-    const ok = (x: Awaited<ReturnType<Editor['conflictSample']>>) => same(x.geom as unknown as Record<string, number>) && x.pill === null && x.handles === 0;
-    const first = await this.conflictSample(id);
-    let last = first;
-    let samples = 1;
-    while (!ok(last)) {
-      if (Date.now() - start > deadlineMs) {
-        const timeline = await this.conflictTimeline();
-        throw new ConflictRestoreError(id, {
-          deadlineMs,
-          elapsedMs: Date.now() - start,
-          expected,
-          first,
-          last,
-          samples,
-          geometryRestored: same(last.geom as unknown as Record<string, number>),
-          pillRemains: last.pill,
-          handlesRemain: last.handles,
-          writesAfter: opts.putsBefore === undefined ? null : this.mock.puts.slice(opts.putsBefore).map((w) => w.status),
-          puts: this.mock.puts.map((w) => w.status),
-          timeline,
-        });
-      }
-      await this.page.waitForTimeout(20);
-      last = await this.conflictSample(id);
-      samples++;
+    const ok = (x: Sample) => same(x.geom as unknown as Record<string, number>) && x.pill === null && x.handles === 0;
+    const out = await pollUntilDeadline<Sample>({ read: () => this.conflictSample(id), ok, deadlineMs, clock });
+    if (out.ok) {
+      return { first: out.first, last: out.last, samples: out.samples, elapsedMs: out.elapsedMs, browserMs: Math.round((out.last.t - out.first.t) * 10) / 10 };
     }
-    return { first, last, samples, elapsedMs: Date.now() - start, browserMs: Math.round((last.t - first.t) * 10) / 10 };
+    const last = out.late?.sample ?? out.last;
+    const timeline = await boundedDiagnostic(() => this.conflictTimeline(true), opts.diagnosticMs ?? 250, clock);
+    throw new ConflictRestoreError(id, {
+      deadlineMs,
+      elapsedMs: Math.round(out.elapsedMs * 10) / 10,
+      reason: out.reason,
+      pendingAtExpiry: out.pendingAtExpiry,
+      readError: out.readError,
+      lateCleanSampleAtMs: out.late ? Math.round(out.late.completedAtMs * 10) / 10 : null,
+      expected,
+      noSampleCompleted: out.samples === 0,
+      first: out.first,
+      last,
+      samples: out.samples,
+      geometryRestored: last ? same(last.geom as unknown as Record<string, number>) : null,
+      pillRemains: last ? last.pill : null,
+      handlesRemain: last ? last.handles : null,
+      writesAfter: opts.putsBefore === undefined ? null : this.mock.puts.slice(opts.putsBefore).map((w) => w.status),
+      puts: this.mock.puts.map((w) => w.status),
+      timelineStatus: timeline.status === 'error' ? `error: ${timeline.message}` : timeline.status,
+      timeline: timeline.status === 'ok' ? timeline.value : null,
+    });
   }
 
   /** Rendered selection/lock chrome, through Konva. */
