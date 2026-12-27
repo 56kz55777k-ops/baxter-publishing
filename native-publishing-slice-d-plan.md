@@ -1,6 +1,6 @@
 # Native Publishing — Slice D plan
 
-**Status:** **Revision 6 (r6), 2026-11-04, plus stages 2–7 and stage 8A implemented on `slice-d-resize`; stage 8A corrected after Codex's review (§6.14) and again after his fresh review (verifier, §6.15, `43b5061`) and his verifier review (middleware, §6.16, `761e11b`, accepted §0.28); harness click reliability §6.17 (`4176c6c`, `24f8bf4`; accepted by Codex, §0.30); the WebKit conflict-test correction §6.18 (`6e0d18c`, accepted by Codex §0.32; CI green on `24a78c6`); the conflict-restoration deadline correction §6.19 (`4cb43ff`, test code only; awaiting Codex's review); at the stage 8A review checkpoint. Stage 8A is NOT accepted; Q8 open; stage 8B not authorized.**
+**Status:** **Revision 6 (r6), 2026-11-04, plus stages 2–7 and stage 8A implemented on `slice-d-resize`; stage 8A corrected after Codex's review (§6.14) and again after his fresh review (verifier, §6.15, `43b5061`) and his verifier review (middleware, §6.16, `761e11b`, accepted §0.28); harness click reliability §6.17 (`4176c6c`, `24f8bf4`; accepted by Codex, §0.30); the WebKit conflict-test correction §6.18 (`6e0d18c`, accepted by Codex §0.32; CI green on `24a78c6`); the conflict-restoration deadline correction §6.19 (`4cb43ff`, plus the late-timer regressions `6281bd2`, §6.19.8; test code only; awaiting Codex's review); at the stage 8A review checkpoint. Stage 8A is NOT accepted; Q8 open; stage 8B not authorized.**
 - **Stage 8A corrections (2026-11-19):** Codex reviewed stage 8A (`b3baf08` + records `d35dc96`): accept after corrections — three P2 findings and one P3 (§0.22). Ben authorized the corrections and verification only (§0.23). Corrected in §6.14 (`ffa85d3` … `3773002`). Open for Ben: Q8 (how AC-18 is measured — the corrected measurement shows Firefox failing both the §8.4 gate and a 55/s cadence in the VM) and Q9 (Codex's cleanup-rule recommendation). **2026-11-22/23: hosted CI green on `fa47f72` (run 45111830113); native-Mac WebKit run by Ben on `3773002`: median 5 ms, ~60 updates/s and frame callbacks/s (§6.14).** Awaiting Codex's correction review. Stage 8B is not authorized.
 - **Stage 8A (2026-11-19):** Ben accepted Codex's review of stage 7 `b596b92` (no findings, §0.20), approved Q5 and authorized **stage 8A only** (§0.21): the local application harness, fixtures, mocked-persistence tests and performance verification. Implemented in §6.13 (`b3baf08`). Stage 8B (production) is not authorized and still needs Q1 and Q6.
 - **Stage 7 (2026-11-18):** Ben accepted Codex's review of stage 6 `d946b2c` (no P1/P2; one P3 evidence label, §0.18) and authorized the R28 label correction and **stage 7 only** (§0.19): D-6 multi-selection border and lock indicators. Implemented in §6.12. Stage 8 (8A harness, 8B production) needs Codex's review, Ben's acceptance and his separate authorization, with its prerequisites (Q5; Q1 and Q6).
@@ -1728,7 +1728,7 @@ No product, verifier, click-helper, recorder, dependency or CI change.
 - **One deadline.** `deadline = clock.now() + deadlineMs`, fixed at entry on a monotonic clock (`performance.now()`), and used for every step.
 - **Every read is bounded.** The first read included, each browser read races a timer for the remaining budget. A read still pending when that timer fires ends the wait: `pending-at-expiry`.
 - **Pauses are bounded.** The pause between reads is `min(20 ms, remaining)`. No read is begun once the clock reaches the deadline: `not-clean-at-deadline`.
-- **Boundary semantics.** A clean sample is accepted only if its read completed **strictly before** the deadline. With 1000 ms: 999 passes; 1000 and 1001 fail. A clean sample completing at or after the deadline is `late-clean-sample` — reachable only on an exact tie with the deadline timer, since the timer otherwise ends the wait first.
+- **Boundary semantics.** A clean sample is accepted only if its read completed **strictly before** the deadline. With 1000 ms: 999 passes; 1000 and 1001 fail. A clean sample completing at or after the deadline is `late-clean-sample`. *Corrected 2026-12-27:* this was described as reachable only on an exact tie with the deadline timer. It is also reachable whenever the timer's callback runs late (a blocked event loop) and the read's completion is processed first; the clock check then refuses the sample (§6.19.8).
 - **Read errors.** A read that rejects before the deadline ends the wait: `read-error`, carrying its message. The previous helper let that error escape unwrapped.
 - **Late settlement.** A read that resolves or rejects after the wait has ended is absorbed: it can neither change the outcome nor raise an unhandled rejection. The underlying `page.evaluate` keeps running in the browser and is discarded when it settles or the page closes.
 - **Cleanup.** Every timer the wait creates is cleared or has fired by the time it returns (checked in the tests).
@@ -1827,18 +1827,35 @@ Elapsed times reported at the deadline range from 998.8 to 1002.8 ms. The deadli
   **Full matrix: 159 + 75 + 69 + 15 = 318/318**, every batch on its first attempt. No failure occurred in this verification. The failures that did occur in this round are kept: the lint error during development (below) and the controls of §6.19.5.
 - Canary contacts 0 and server `connect()` calls 0 in every run (batch C's strace log holds seven SIGPIPE lines, no `connect()`).
 - **Performance: not rerun.** Q8 is open. Native-Mac WebKit meets the measured targets, Firefox in the VM fails the existing gate, native Chromium and Firefox are unmeasured; neither CI nor this correction changes that.
-- **Hosted CI:** pending Ben's push.
+- **Hosted CI:** `4cb43ff` and `60922e3` were not pushed on 2026-12-14; see §6.19.8.
 
 **7 · Failed attempts and limitations, exactly.**
 - **Failed attempt — lint during development:** `npm run lint` failed once on the working tree before the commit, with one `no-explicit-any` in `conflict-restore-helper.test.ts` (`Record<string, any>`). The cast was narrowed to `Record<string, unknown> & { elapsedMs: number; samples: number }`; the committed code passes lint.
 - **Failed attempt — Codex's reproduction:** the first run of my adaptation printed nothing (Vitest swallowed `console.log`); it was rerun writing to a file. No result was lost or replaced.
 - **The real `page.evaluate` is not cancelled.** After a `pending-at-expiry` failure it runs on in the browser and is discarded; the wait itself no longer depends on it.
-- **The tie case.** `late-clean-sample` is reachable only when a read settles in the same instant as the deadline timer. On the controlled clock the 1000 ms case resolves this way; in real runs the timer normally ends the wait first (`pending-at-expiry`). Both are failures.
+- **The late-timer case.** *Corrected 2026-12-27:* the original text said the controlled-clock 1000 ms case resolves as `late-clean-sample`. It does not: the timer is scheduled first, so tests C, D and K end as `pending-at-expiry`, and none of the 35 tests reached the clock check. §6.19.8 adds the tests that do. In real runs the timer normally ends the wait first. Both are failures.
 - **Timer agreement.** The deadline timer and `performance.now()` can disagree by about a millisecond, so failures report 998.8–1002.8 ms.
 - **What the browser tests can see.** They see rendered state, stored fields, the revision and PUTs. The history guarantee is shown at reducer level (§6.19.3), not in the browser.
 - **The real-input result.** "Release before the first observed clean sample" (2/100 in §6.18, 0/50 here) does not by itself show that the resize session was still active. The synthetic test remains the evidence for a release inside the interval.
 - **No new threshold.** The 409 ms (§6.18) and 348 ms (here) maxima are observations on this VM, not cancellation or paint times, and not product thresholds.
 - **The two original batch B failures** at `24f8bf4` remain individually unexplained.
+
+**8 · Follow-up (2026-12-27): the deadline check itself was not protected by a test.** Commit **`6281bd2`** (`6281bd257972a846d626cdc8b64d41bbb600bc8f`, tree `8ddb1294…`), parent `60922e3`.
+- **How it was found.** A new session, given the same authorization (§0.33), found the 2026-12-14 delivery unpushed, audited it instead of repeating it, and mutated `pollUntilDeadline`. Removing the completed-before-deadline check, or relaxing `<` to `<=`, left **all 35 tests green**. In every late case the deadline timer fired first. The implementation was correct; the tests did not pin it.
+- **The addition — Vitest files only.** `fake-clock.ts` gains `stall(ms)`: time passes without a due timer firing. Group **M** adds 6 tests on the utility and 4 on the real helper:
+  - a clean first read completing at 999 passes; at 1000, 1001 and (utility only) 1520 it fails as `late-clean-sample`;
+  - Codex's timings (950, 20, 550) fail at 1520 as `late-clean-sample`, with every restoration condition reported as satisfied;
+  - an unclean late read ends the wait without another read.
+- **Mutations after the addition** (45 tests): late sample accepted → 7 fail; tie accepted → 2; pause unbounded → 2; guard timer not cleared → 1; no check before a read → 2.
+- **Against the pre-fix helper** (`6e0d18c`): **19 of 24** helper tests fail (16 of 20 before).
+- **Verification of `6281bd2`** (fresh clone, `npm ci`, macOS arm64, Node 22.22.3):
+  - typecheck, test typecheck and lint pass; Vitest **1015/1015** in 51 files, none skipped; focused 45/45 and 20/20;
+  - baseline, default and `=0` builds pass; budget **+984 B of +1024 B** here (the Linux builds of 2026-12-14 measured +986 B, and 38 B of headroom stays the figure of record);
+  - verifier: default and `=0` OK against the baseline; harness build OK in harness mode and FAIL in default mode; empty input FAIL; five corrupted copies FAIL as candidate and as baseline;
+  - removing the reducer's terminal `COMMIT` guard fails the reducer test (2 failures).
+- **Browser runs were NOT repeated on `6281bd2`.** Those of §6.19.5–6 are at `4cb43ff`. The three changed files are loaded only by Vitest: `harness.ts`, `conflict-deadline.ts`, the browser specs, the configuration and all product code are byte-identical, so that evidence is carried over by code equivalence. No Playwright browsers were installed on this machine.
+- **Failed attempts, kept:** the first mutation run matched no test files (a shell quoting error) and its non-zero exit was not counted; the first reducer control changed nothing (the pattern did not match) and so passed. Both were rerun correctly.
+- **Hosted CI:** recorded in the review briefing, since a run on this commit cannot be cited inside it.
 
 ## 7 · Tests (Vitest, jsdom where needed; no new dependencies)
 
