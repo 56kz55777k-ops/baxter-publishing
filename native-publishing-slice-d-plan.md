@@ -1,6 +1,6 @@
 # Native Publishing — Slice D plan
 
-**Status:** **Revision 6 (r6), 2026-11-04, plus stages 2–7 and stage 8A implemented on `slice-d-resize`; stage 8A corrected after Codex's review (§6.14) and again after his fresh review (verifier, §6.15, `43b5061`) and his verifier review (middleware, §6.16, `761e11b`, accepted §0.28); harness click reliability §6.17 (`4176c6c`, `24f8bf4`; accepted by Codex, §0.30); the WebKit conflict-test correction §6.18 (`6e0d18c`, accepted by Codex §0.32; CI green on `24a78c6`); the conflict-restoration deadline correction §6.19 (`4cb43ff`, plus the late-timer regressions `6281bd2`, §6.19.8; test code only; awaiting Codex's review); at the stage 8A review checkpoint. Stage 8A is NOT accepted; Q8 open; stage 8B not authorized.**
+**Status:** **Revision 6 (r6), 2026-11-04, plus stages 2–7 and stage 8A implemented on `slice-d-resize`; stage 8A corrected after Codex's review (§6.14) and again after his fresh review (verifier, §6.15, `43b5061`) and his verifier review (middleware, §6.16, `761e11b`, accepted §0.28); harness click reliability §6.17 (`4176c6c`, `24f8bf4`; accepted by Codex, §0.30); the WebKit conflict-test correction §6.18 (`6e0d18c`, accepted by Codex §0.32; CI green on `24a78c6`); the conflict-restoration deadline correction §6.19 (`4cb43ff`, plus the late-timer regressions `6281bd2`, §6.19.8; reviewed by Codex §0.34: one P2, two P3); the final deadline corrections §6.20 (`eae7e9d`; test code only; awaiting Codex's review); at the stage 8A review checkpoint. Stage 8A is NOT accepted; Q8 open; stage 8B not authorized.**
 - **Stage 8A corrections (2026-11-19):** Codex reviewed stage 8A (`b3baf08` + records `d35dc96`): accept after corrections — three P2 findings and one P3 (§0.22). Ben authorized the corrections and verification only (§0.23). Corrected in §6.14 (`ffa85d3` … `3773002`). Open for Ben: Q8 (how AC-18 is measured — the corrected measurement shows Firefox failing both the §8.4 gate and a 55/s cadence in the VM) and Q9 (Codex's cleanup-rule recommendation). **2026-11-22/23: hosted CI green on `fa47f72` (run 45111830113); native-Mac WebKit run by Ben on `3773002`: median 5 ms, ~60 updates/s and frame callbacks/s (§6.14).** Awaiting Codex's correction review. Stage 8B is not authorized.
 - **Stage 8A (2026-11-19):** Ben accepted Codex's review of stage 7 `b596b92` (no findings, §0.20), approved Q5 and authorized **stage 8A only** (§0.21): the local application harness, fixtures, mocked-persistence tests and performance verification. Implemented in §6.13 (`b3baf08`). Stage 8B (production) is not authorized and still needs Q1 and Q6.
 - **Stage 7 (2026-11-18):** Ben accepted Codex's review of stage 6 `d946b2c` (no P1/P2; one P3 evidence label, §0.18) and authorized the R28 label correction and **stage 7 only** (§0.19): D-6 multi-selection border and lock indicators. Implemented in §6.12. Stage 8 (8A harness, 8B production) needs Codex's review, Ben's acceptance and his separate authorization, with its prerequisites (Q5; Q1 and Q6).
@@ -265,6 +265,23 @@ Ben accepted Codex's review of `6e0d18c` and `24a78c6` (§0.32), and authorized 
    - hosted CI on the final or a documented code-equivalent docs-only head. Pushing is authorized; merge and deployment are not.
 7. **Q8 unchanged:** AC-18, thresholds, gating, the reference machine, fps interpretation, the recorder and the measurement policy. Performance is not rerun.
 8. **Unchanged:** editor behaviour, resize maths, persistence, autosave, middleware, the write gate, the accepted click helper, the build verifier, dependencies, lockfiles, the bundle allowance and CI policy. No Q9, Q1/Q6 or stage 8B, and no production runs of any kind.
+
+### 0.34 Codex's review of the deadline correction `24a78c6..41ea820` (2026-12-27) — targeted corrections requested
+
+The original P2 (§0.32) is closed: a clean sample at 1520 ms cannot pass. Codex reproduced the old failure and the new behaviour, reran the 1015 tests, confirmed that group M closes the mutation gap, and accepted carrying the `4cb43ff` browser evidence to `41ea820`. No reason to change the editor. Three findings:
+- **P2 — an early guard timer rejects a valid 999 ms result.** The guard's callback marked the read expired without checking the clock. Unclean at 950, pause 20, clean at 999, guard waking at 998.8 → `pending-at-expiry` at 998.8. In Codex's real-clock probe 40 of 100 deliberately stalled polls expired before 1000 ms, the earliest at 998.808. That count says nothing about browser failure rates.
+- **P3 — the diagnostic could accept a result beyond 250 ms.** With the timer callback delayed, a timeline read completing after 400 ms was reported as `ok`. Diagnostics delay delivery of the failure, and no JavaScript timer can guarantee 1250 ms.
+- **P3 — §6.18 still said two releases arrived "before the cleanup".** 2/100 earlier and 0/50 at `4cb43ff` (one equal timestamp) preceded the first observed clean sample; that is all the timestamps show.
+
+Codex also noted that a change to the shared polling utility calls for rerunning the affected conflict scenarios and controls.
+
+### 0.35 Ben's authorization: the three final deadline corrections only (2026-12-27)
+
+1. **Early guard:** recheck the monotonic clock on wake-up; if early, re-arm for the rest of the same deadline, rounded up to a positive delay; keep the original read pending; clear the replacement guard; no extension, tolerance, grace or retry. 999 passes; 1000 and 1001 fail. The 1 s default and 20 ms pause stay.
+2. **Diagnostics:** their own fixed monotonic 250 ms deadline, checked when a read fulfils or rejects; a late one is `timed-out`; a genuine in-budget error is preserved. The `ConflictRestoreError` stays authoritative. No promise of delivery at 1250 ms.
+3. **The §6.18 wording**, history preserved; the two original failures are not claimed to be explained.
+4. **Tests and mutations** (groups N, O, P; every mutation checked to have applied), the full verification with fresh browser runs and negative controls, hosted CI on the submitted commit.
+5. **Unchanged:** product and editor behaviour, resize, autosave, reducer, write gate, click helper, build verifier, dependencies, lockfiles, CI policy, bundle allowance, performance thresholds and methodology. No production use, merge or deployment. Q8 and Q9 stay open, Q1 and Q6 unapproved, stage 8B not authorized. Then stop for Codex's review and Ben's decision.
 
 ### 0.30 Codex's review of the click-reliability correction `24f8bf4` / `073834c` (2026-12-13) — accepted
 
@@ -1634,7 +1651,7 @@ Authorized by Ben (§0.31) after Codex's review (§0.30). **Test code only**: `a
 - **`Editor.waitForConflictRestore(id, expected, { deadlineMs = 1000, putsBefore })`** replaces the fixed 60 ms wait after the banner. Every 20 ms it takes one browser evaluation (`conflictSample`) returning, together: the node's geometry (x, y, width and height, or radii, and scaleX/scaleY), the size-pill text, the Transformer's node count (handles), the banner, the selection and `performance.now()`. It succeeds only when, in the same sample, the geometry equals the expected geometry exactly (same keys, `Object.is` on every value), the pill is absent and there are no handles. At 1 s it throws **`ConflictRestoreError`** with: deadline, elapsed time, expected geometry, the first and last samples (with browser timestamps and selection), the sample count, which conditions failed (geometry, pill, handles), the writes made after the 409, all PUTs, and the browser timeline. No retry; no other timeout changed.
 - **`installConflictTimeline` / `conflictTimeline` / `summarizeConflictTimeline`** (diagnostics only, observing, never altering): a DOM mutation observer plus an animation-frame loop record each change of banner, pill, handles and geometry with browser timestamps, and the window `mousemove`/`mouseup` events with `isTrusted`.
 - **The conflict test** keeps every earlier check (geometry equal to the pre-resize geometry, pill null, the drag continued and released doing nothing, handles 0, a later drag and keys ineffective, no PUT for 3.5 s, PUTs `[409]`, revision 2, the stored rect, `expectFenced`) and adds an explicit `handles === 0` after the wait. Its earlier 60 ms wait *before* the conflict (letting the preview render) is unchanged.
-- **New: "IMMEDIATE REAL INPUT after the conflict…"** — active resize, preview changed (polled ≤ 3 s), 409; as soon as the banner is attached, one real `mouse.move` and `mouse.up`, without waiting. Then: eventual restore (same wait), geometry equal, a later drag plus ArrowRight and Delete ineffective, handles 0, no PUT for 3.5 s, PUTs `[409]`, revision 2, stored rect unchanged (x 20, 40 × 30), live geometry equal, `expectFenced`. It records whether the release reached the page before the cleanup (`releasedBeforeCleanup`).
+- **New: "IMMEDIATE REAL INPUT after the conflict…"** — active resize, preview changed (polled ≤ 3 s), 409; as soon as the banner is attached, one real `mouse.move` and `mouse.up`, without waiting. Then: eventual restore (same wait), geometry equal, a later drag plus ArrowRight and Delete ineffective, handles 0, no PUT for 3.5 s, PUTs `[409]`, revision 2, stored rect unchanged (x 20, 40 × 30), live geometry equal, `expectFenced`. It records whether the release reached the page before the first observed clean sample (`releasedBeforeCleanup`; the name says more than the timestamp can show, §0.34).
 - **New: "IMMEDIATE SYNTHETIC INPUT after the conflict (deterministic, browser-side)"** — the same scenario, except that a DOM mutation observer, in the same task that inserts the banner, records the state and dispatches a window `mousemove` (buttons 1) and `mouseup`. It asserts the interval was really hit: at that moment the Transformer is still transforming and the pill still shown. Then the same post-conditions as the real-input test.
 - **History is not observable from the harness**, and adding a seam would be a product change, so none was added. The reducer creates a history entry only together with a document change (`COMMIT`), so "document and stored revision unchanged" stands in for "no history entry". This is stated in the test.
 
@@ -1651,7 +1668,7 @@ Playwright-side wait in the corrected test: 3 / 21 / 234 ms (min / median / max)
 What this establishes:
 - **The handles go in the same render as the banner** (0 ms in all 300 runs): the `resizeTarget` memo returns null when read-only.
 - **Geometry and pill go later, close together** (medians 26 and 27 ms; the same 409 ms maximum), up to 409 ms after the banner — beyond Ben's provisional ~250 ms observation figure, within the 1 s test window. This is consistent with the cancel running in a passive React effect after the read-only render (`SpreadStage.tsx` ~145–148) on a slow VM, but the timeline does not separate "effect ran" from "frame drawn", so **the cause of the delay is not confirmed**.
-- **Real input mostly misses the interval:** the real release reached the page after the cleanup in 98 of 100 runs; in **2 of 100 it arrived before the cleanup** — and those passed too (no commit, no save). *Amended 2026-12-14 (§0.32): more exactly, in those 2 runs the `mouseup` reached the page before the first observed clean sample of the timeline; that observation alone does not show that the resize session was still active when it arrived.* The synthetic test hits the interval in **every** run (100/100: release dispatched while transforming, pill shown, geometry still the preview) and passed.
+- **Real input mostly misses the interval:** in this investigation **2 of 100** real-input releases reached the page before the first observed clean sample; in the later 50-run verification (§6.19.6) zero preceded it, with one equal timestamp. All of them passed (no commit, no save). Timestamps alone cannot establish that the resize session was still active when a release arrived. The synthetic scenario is the direct evidence for that. *(Corrected 2026-12-27, §0.34; the original sentence claimed more than the timestamps show.)* The synthetic test hits the interval in **every** run (100/100: release dispatched while transforming, pill shown, geometry still the preview) and passed.
 - **No product defect found.** Neither a commit, a document change nor a save after read-only occurred in any run. The code agrees: the reducer's `COMMIT` returns the state unchanged when the save phase is terminal (409), and autosave treats a read-only document as not dirty; the autosave scheduler also stops after a 409.
 - **The two original failures are not reproduced or explained individually** — they were not instrumented. They match the observed restore delay exceeding the old test's 60 ms; a slower path is not excluded.
 
@@ -1686,7 +1703,7 @@ Real and synthetic coverage: M and R use real Playwright input; S's release is a
 |---|---|---|
 | the conflict scenario (3 tests) in Chromium, Firefox and WebKit | **9/9** | — |
 | WebKit × 100, corrected conflict test | **100/100** | 7 / 33 / 175 / 345 ms; handles 0 ms in all |
-| WebKit × 50, real immediate input | **50/50** | 5 / 30 / 146 / 173 ms; the release arrived after the cleanup in all 50 |
+| WebKit × 50, real immediate input | **50/50** | 5 / 30 / 146 / 173 ms; in all 50 the release did not precede the first observed clean sample |
 | WebKit × 50, synthetic immediate input | **50/50** | 6 / 21 / 48 / 68 ms; release dispatched inside the interval in all 50 |
 | **batch B, first** (original conditions) | **75/75** | WebKit conflict test restored 64 ms after the banner |
 | **batch B, second** | **75/75** | WebKit conflict test restored 187 ms after the banner |
@@ -1702,7 +1719,7 @@ Real and synthetic coverage: M and R use real Playwright input; S's release is a
 
 **7 · Limitations, exactly.**
 - The browser timeline is observation: geometry is seen at the next animation frame (upper bound), so neither cancellation time nor paint time is measured.
-- Real input's release reached the page before the first observed clean sample in only 2 of 150 real-input runs here (which alone does not show the session was still active — §0.32); the commit-after-conflict control is caught only by the synthetic test, whose release is an untrusted DOM event, not native input.
+- Real input's release reached the page before the first observed clean sample in only 2 of the 150 real-input runs of this section (which alone does not show the session was still active — §0.32); the commit-after-conflict control is caught only by the synthetic test, whose release is an untrusted DOM event, not native input.
 - "No history entry" is asserted through "document and stored revision unchanged" (no harness seam for history).
 - `waitForConflictRestore` returns at the first good sample. A later drift away from the restored state is caught only by the test's later geometry checks (after the release and after the 3.5 s no-save window), not by the wait itself.
 - The two original batch B failures were not instrumented; their individual cause stays unconfirmed.
@@ -1710,7 +1727,7 @@ Real and synthetic coverage: M and R use real Playwright input; S's release is a
 - `npx playwright --version` in the verification script ran before `npm ci` and so reported the latest published Playwright (1.63.0), not the project's; the run manifests record the version actually used (1.62.1). No dependency or lockfile changed.
 - Codex's `clickT` naming suggestion (§0.30) was not applied: outside this authorization.
 
-### 6.19 Stage 8A conflict-restoration deadline correction (2026-12-14; awaiting Codex's review — stage 8A NOT accepted)
+### 6.19 Stage 8A conflict-restoration deadline correction (2026-12-14; reviewed by Codex §0.34 — one P2 and two P3, corrected in §6.20; stage 8A NOT accepted)
 
 Authorized by Ben (§0.33) after Codex's review (§0.32). **Test code only.** Commit **`4cb43ff`** (`4cb43ffabef52bd8717d00af9f9c7cd68aef72ab`, tree `7d1d1d53…`), parent `24a78c6`. Files:
 - `apps/web/test/e2e-harness/harness.ts`
@@ -1732,7 +1749,7 @@ No product, verifier, click-helper, recorder, dependency or CI change.
 - **Read errors.** A read that rejects before the deadline ends the wait: `read-error`, carrying its message. The previous helper let that error escape unwrapped.
 - **Late settlement.** A read that resolves or rejects after the wait has ended is absorbed: it can neither change the outcome nor raise an unhandled rejection. The underlying `page.evaluate` keeps running in the browser and is discarded when it settles or the page closes.
 - **Cleanup.** Every timer the wait creates is cleared or has fired by the time it returns (checked in the tests).
-- **Diagnostics are bounded too.** On failure the helper reads, and stops, the browser timeline through `boundedDiagnostic` with its own 250 ms limit. The result is `timelineStatus`: `ok`, `timed-out` or `error: …`. A stalled or failing diagnostic never delays or replaces the timeout.
+- **Diagnostics are bounded too.** On failure the helper reads, and stops, the browser timeline through `boundedDiagnostic` with its own 250 ms limit. The result is `timelineStatus`: `ok`, `timed-out` or `error: …`. A stalled or failing diagnostic never replaces the restoration failure. *Corrected 2026-12-27 (§0.34, §6.20): it does delay its delivery, because the helper awaits the diagnostic, within its own budget, before it throws.*
 - **What `ConflictRestoreError` now reports:**
   - `deadlineMs` and `elapsedMs`;
   - `reason`, `pendingAtExpiry`, `readError` and `lateCleanSampleAtMs`;
@@ -1758,7 +1775,7 @@ No product, verifier, click-helper, recorder, dependency or CI change.
   - `boundedDiagnostic` — ok, timed-out, error, late rejection absorbed, no timers left.
 - **`conflict-restore-helper.test.ts`: 20 tests on the real `Editor.waitForConflictRestore`** with simulated asynchronous samples. They cover A–L as above, plus:
   - H — informative failures for wrong geometry, wrong scale, a persistent pill and remaining handles;
-  - J — timeline stalled → `timed-out`, rejecting → `error: …`, absent → `ok`; each failure is delivered by 1250 ms (deadline + the 250 ms diagnostic bound).
+  - J — timeline stalled → `timed-out`, rejecting → `error: …`, absent → `ok`; each failure is delivered by 1250 ms on the controlled clock with timers on schedule. *This is not a guarantee for real runs: a late timer or a blocked event loop can deliver it later (§6.20).*
 - **`reducer.test.ts`:** the terminal-conflict test now commits once before the conflict, then asserts that the blocked `COMMIT` returns the **identical state object**, with `doc`, `history` (one entry) and `future` the same objects. In a scratch copy with the reducer's terminal guard removed, this test (and the window-closed test) fails.
 
   The guarantee holds at three levels, kept distinct:
@@ -1855,7 +1872,90 @@ Elapsed times reported at the deadline range from 998.8 to 1002.8 ms. The deadli
   - removing the reducer's terminal `COMMIT` guard fails the reducer test (2 failures).
 - **Browser runs were NOT repeated on `6281bd2`.** Those of §6.19.5–6 are at `4cb43ff`. The three changed files are loaded only by Vitest: `harness.ts`, `conflict-deadline.ts`, the browser specs, the configuration and all product code are byte-identical, so that evidence is carried over by code equivalence. No Playwright browsers were installed on this machine.
 - **Failed attempts, kept:** the first mutation run matched no test files (a shell quoting error) and its non-zero exit was not counted; the first reducer control changed nothing (the pattern did not match) and so passed. Both were rerun correctly.
-- **Hosted CI:** recorded in the review briefing, since a run on this commit cannot be cited inside it.
+- **Hosted CI:** run 52135610829 passed on `41ea820` (+986 B of +1024 B; recorded 2026-12-27).
+
+### 6.20 Stage 8A final deadline corrections (2026-12-27; awaiting Codex's review — stage 8A NOT accepted)
+
+Scope: §0.35. Commit **`eae7e9d`** (`eae7e9d2a9af77a8210cddcb5d517cbd465c6e8a`, tree `cb50c568…`), parent `41ea820`. Five files, all under `apps/web/test/e2e-harness/`; `harness.ts` changes in one comment only.
+
+**1 · The guard timer.** `raceDeadline(read, deadline, clock)`, internal to `conflict-deadline.ts`, runs one read against a fixed deadline and now serves both the poll and the diagnostic.
+- When the guard wakes it reads the clock. At or past the deadline it expires the wait. Otherwise it is re-armed for `max(1, ceil(remaining))` ms of the **same** deadline; the read stays pending and no second read is started.
+- Any settlement clears the current guard, including a replacement. Late settlements are absorbed.
+- A sample still counts only if it completed strictly before the deadline. No tolerance, grace, retry or extension was added.
+- Rounding up means the wait may end up to about 1 ms after the deadline (timer lateness comes on top). This cannot admit a late sample.
+
+**2 · The diagnostic.** `boundedDiagnostic` fixes its own deadline when it starts (250 ms by default) and checks the completion time of values and errors. Late → `timed-out`; an error inside the budget stays `error: …`.
+- Budgets: 1 s to observe the restoration, then a separate 250 ms to read the timeline. The helper awaits the timeline before it throws.
+- Scheduling or a blocked event loop can deliver the error later than the sum of the two. A late timeline is still rejected. `elapsedMs` covers the observation only.
+- Neither budget is an editor performance requirement.
+
+**3 · Wording.** §6.18.5, §6.19.1 and §6.19.4 corrected as in §0.34. The two original batch B failures remain individually unexplained.
+
+**4 · Tests: 45 → 84.** `FakeClock` can wake timers early at given times (`wakeEarly`) and reports the timers left when a call settles; its time only moves forward.
+- **N** — early guard, on the utility and the real helper: 999 passes, 1000 and 1001 fail; repeated early wakes; fractional remainders; one read only; no timers left; late settlement ignored.
+- **O** — diagnostic deadline: values and errors before, at and after the limit, with timers on time, early and late.
+- **P** — through `Editor.waitForConflictRestore`: the restoration failure is always the error delivered, with the right `timelineStatus` and `elapsedMs`.
+- **Against the uncorrected `41ea820`:** 28 of 84 fail, including both of Codex's reproductions. The other 11 new tests describe behaviour that was already right.
+- **Mutations:** 19, each applied alone and checked to have changed the file; **all 19 caught** (1 to 28 failures each), among them all nine that Ben required. Two are caught by a single test: a re-arm delay that may not be positive, and ignoring the handles.
+- **Real clock** (Node 22.22.3, 100 stalled polls one after another, deliberately built to hit the case): before, **12 of 100** expired early (earliest 999.28 ms); after, **0 of 100** (earliest 1000.51). My first version ran the 100 polls at once and showed no early expiry in either version, so it proved nothing; both are kept.
+
+**5 · Verification of `eae7e9d`** (clean clone, `npm ci` from the lockfile, macOS 27.3 arm64, Node 22.22.3, Playwright 1.62.1):
+- Typecheck, test typecheck and lint pass. Vitest **1054/1054** in 51 files (1015 + 39). Focused: deadline and helper 84/84, reducer and autosave 20/20.
+- Builds: baseline `b596b92`, default with the flag absent, `=0` and harness pass. Budget **+986 B of +1024 B** on the first three; allowance unchanged.
+- Verifier: **20/20** checks as expected (4 valid outputs OK; 16 empty, mismatched or corrupted ones FAIL).
+- Default server: the four fixture URLs and the encoded traversal → **404**; `/e2e-harness` itself → 200, the same page as for any unknown handle. All 9 bodies equal the baseline once build ids and hashes are masked.
+
+**6 · Browser runs, all fresh on `eae7e9d`** (harness build `Siw2MGcpPAr59C-ZKSnTr`; Chromium 151.0.7922.34, Firefox 153.0, WebKit 26.5; 4 workers, one run at a time).
+
+| Run | Result | Clean first observed after the banner (min / median / p95 / max) |
+|---|---|---|
+| three conflict scenarios × Chromium, Firefox, WebKit | **9/9** | — |
+| WebKit × 100, ordinary conflict | **100/100** | 4 / 7 / 10 / 11 ms (100 records); helper elapsed 2 / 5 / 30 ms (min / median / max) |
+| WebKit × 50, real immediate input | **50/50** | 4 / 6 / 10 / 11 ms (50 records); release before the first observed clean sample in 0 of 50, equal timestamp in 0 |
+| WebKit × 50, synthetic immediate input | **50/50** | 3 / 4 / 5 / 6 ms (50 records) |
+| batch B, first | **71/75** | — |
+| batch B, second | **71/75** | — |
+| batch A | **159/159** | — |
+| batch C | **69/69** | — |
+| batch D (`harness-click`) | **15/15** | — |
+
+**Full matrix: 159 + 71 + 69 + 15 = 314/318**, plus the second batch B 71/75. Outside batch B nothing failed.
+
+**The four batch B failures are the same four WebKit tests both times, and they are a difference between macOS and Linux, not an effect of this correction.** Each stops at "Tab never reached `keep-proportions`" or "`lock-toggle`": the keyboard toggle test in `matrix-stage67`, and the "Enter held" and two "Space held" tests in `matrix-viewport`. On macOS with keyboard navigation off (the system default, and the state of this Mac), WebKit's Tab key skips buttons and checkboxes; Option+Tab reaches them. Shown by:
+- a bare page with no Baxter code: WebKit's Tab goes from text field to text field, Option+Tab visits the button and the checkbox, Chromium's Tab visits them all; the same with and without the empty home folder of §6.20.8;
+- the same four tests at the parent `41ea820` on this Mac: 4 of 4 fail;
+- a disposable copy with only `Tab` changed to `Alt+Tab` in the two spec helpers: 4 of 4 pass.
+
+Earlier 318/318 results were on Linux, where Tab visits every control. The two specs are outside §0.35 and were **not changed**. So on this Mac the unmodified matrix is 314/318, and a fresh 318/318 on `eae7e9d` has not been obtained. Making the two helpers use the platform's key is a separate, test-only decision for Ben.
+
+**7 · Browser negative controls** (each defect injected alone in a disposable copy; Chromium and WebKit; M = ordinary conflict, R = real immediate input, S = synthetic immediate input).
+
+| Injected | M | R | S | What detected it |
+|---|---|---|---|---|
+| nothing (control) | pass | pass | pass | — |
+| restore delayed 400 ms | pass | pass | pass | — |
+| restore delayed 1500 ms | **fail** | pass | pass | width 59.5 instead of 40; height 42.09 instead of 30; pill "59.5 × 42.09 mm" still shown |
+| clean read arriving after the deadline | **fail** | **fail** | **fail** | `pending-at-expiry` at the deadline, bounded |
+| read that never settles | **fail** | **fail** | **fail** | `pending-at-expiry` at the deadline, bounded |
+| never restores | **fail** | pass | pass | width 59.5 instead of 40; height 42.09 instead of 30; pill "59.5 × 42.09 mm" still shown |
+| wrong position | **fail** | **fail** | pass | x 21 instead of 20.5 |
+| wrong size | **fail** | **fail** | **fail** | width 41 instead of 40 |
+| wrong scale | **fail** | **fail** | pass | scaleX 1.01 instead of 1 |
+| size pill stays | **fail** | **fail** | **fail** | pill "59.5 × 42.09 mm" still shown |
+| handles stay | **fail** | **fail** | **fail** | handles 1 |
+| commit after the conflict | pass | pass | **fail** | width 67.19 instead of 40; height 34.59 instead of 30 |
+| extra save after the 409 | **fail** | **fail** | **fail** | 1 PUT after the 409 (`expectNoPutsFor`) |
+
+Chromium and WebKit agree on every row. A 1500 ms delay is caught by M only, because in R and S the user's own release restores the node; the commit after the conflict is caught by S only, because real input arrives after the cancel. The failure of a commit after the conflict shows the committed size, 67.19 × 34.59. Not every scenario is expected to catch every defect.
+
+**8 · Failed attempts and limitations.**
+- **Firefox did not start at first.** Playwright 1.62.1's Firefox hangs at launch on macOS 27, which protects the Firefox application-data folder (microsoft/playwright#42768; fixed in a later Playwright). The first three-browser run was stopped by hand with no Firefox test run. A second attempt stalled because the runner opens all three browsers to record their versions. Every run therefore sets `CFFIXED_USER_HOME` to an empty temporary folder. No project file, dependency or system setting changed.
+- **Network evidence is weaker than on Linux.** There is no `strace` on macOS. The server's sockets were sampled about three times a second (`lsof`), so a very short connection could be missed. In 4668 samples over the 22 runs no peer outside this machine was seen, and the Supabase canary was contacted 0 times.
+- **A read that rejects after the deadline while the guard is later still** is reported as `read-error`, not `pending-at-expiry`. Both are failures; `elapsedMs` shows the time. Unchanged, and now pinned by a test.
+- The browser's `page.evaluate` is not cancelled when a wait expires; its result is ignored.
+- Real input does not reach the interval on demand; the synthetic scenario remains the direct evidence.
+- Performance was not rerun. Q8 stays open.
+- **Hosted CI:** run 52140714177 passed on `eae7e9d` (Node 24, all steps, +986 B of +1024 B; it has no browser step). The run on the documentation commit is recorded in the review briefing.
 
 ## 7 · Tests (Vitest, jsdom where needed; no new dependencies)
 
