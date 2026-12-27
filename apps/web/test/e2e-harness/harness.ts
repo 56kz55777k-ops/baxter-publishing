@@ -399,8 +399,10 @@ export class Editor {
    * completing at or after it, a read still pending at it, or a read error is a failure. On failure, throws
    * ConflictRestoreError with the expected and first/last completed states (or `noSampleCompleted`), browser
    * timestamps, the elapsed observation time, whether a read was pending, which conditions failed, writes
-   * after `putsBefore`, the selection and the browser timeline if one was installed — read under its own
-   * short bound (`timelineStatus`), never blocking the failure. Never retries anything; it only observes.
+   * after `putsBefore`, the selection and the browser timeline if one was installed. The timeline is awaited
+   * before the error is thrown, under its own 250 ms budget (`timelineStatus`; a later result is discarded as
+   * `timed-out`), and never replaces the failure; `elapsedMs` excludes it. A blocked event loop can deliver the
+   * error later than both budgets together. Never retries anything; it only observes.
    * `clock` exists for the deterministic tests.
    */
   async waitForConflictRestore(

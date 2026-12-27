@@ -4,18 +4,24 @@
  *
  * Semantics (one deadline for the whole operation):
  * - The deadline is fixed once, at entry: `deadline = clock.now() + deadlineMs`.
- * - A read is begun only while `clock.now() < deadline`. Every read — the first one included — races a timer for
- *   the remaining budget; a read still pending when that timer fires ends the poll ("pending at expiry").
+ * - A read is begun only while `clock.now() < deadline`. Every read — the first one included — races a guard timer
+ *   for the remaining budget; a read still pending when the deadline is reached ends the poll ("pending at expiry").
+ * - The clock decides, never the timer. Real timers can fire about a millisecond early, or late. A guard that
+ *   wakes early is re-armed for what remains of the SAME deadline, and the pending read is kept; a read that
+ *   completes late, before a late guard has run, is judged by its completion time.
  * - A sample is accepted only if `ok(sample)` holds AND it completed strictly before the deadline
  *   (`completedAt < deadline`). A clean sample completing at or after the deadline is a failure ("late").
  *   Boundary: elapsed 999 ms with a 1000 ms deadline passes; 1000 ms and later fail.
  * - The pause between reads is `min(intervalMs, remaining)`; when the pause ends at or after the deadline no
  *   further read is begun.
- * - A read that rejects before the deadline ends the poll as a failure carrying the error message.
+ * - A read that rejects while it is still awaited ends the poll as a failure carrying the error message (also when
+ *   the rejection is late but the guard's callback is later still: a failure either way, with its cause kept).
  * - A read that settles after the poll has ended is ignored (its result and rejection are both absorbed), so it
  *   can neither change the outcome nor cause an unhandled rejection.
  * - Every timer is cleared on every exit path.
- * The deadline is a TEST SYNCHRONIZATION budget, not an editor performance requirement.
+ * `boundedDiagnostic` applies the same rules to its own, separate deadline.
+ * Both deadlines are TEST SYNCHRONIZATION budgets, not editor performance requirements. They bound what is
+ * accepted, not when the caller resumes: a blocked event loop can deliver any outcome later.
  */
 
 export interface DeadlineClock {
@@ -30,6 +36,44 @@ export const realClock: DeadlineClock = {
   setTimeout: (fn, ms) => setTimeout(fn, ms),
   clearTimeout: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
 };
+
+type Raced<T> = { kind: 'value'; value: T; at: number } | { kind: 'error'; message: string; at: number } | { kind: 'expired' };
+
+/**
+ * Run `read` once against a fixed deadline. Resolves with how it settled and when, or `expired` once the clock
+ * has reached the deadline with the read still pending. A settlement can carry `at >= deadline` when the
+ * guard's callback is late: the caller must compare. Never rejects; anything after the outcome is absorbed.
+ */
+function raceDeadline<T>(read: () => Promise<T>, deadline: number, clock: DeadlineClock): Promise<Raced<T>> {
+  return new Promise((resolve) => {
+    let done = false;
+    let guard: unknown;
+    const finish = (r: Raced<T>) => {
+      if (done) return;
+      done = true;
+      clock.clearTimeout(guard);
+      resolve(r);
+    };
+    const arm = () => {
+      // whole milliseconds, at least 1: a re-armed guard always waits, and does not wake early by rounding
+      guard = clock.setTimeout(() => {
+        if (clock.now() >= deadline) finish({ kind: 'expired' });
+        else arm();
+      }, Math.max(1, Math.ceil(deadline - clock.now())));
+    };
+    arm();
+    let p: Promise<T>;
+    try {
+      p = Promise.resolve(read());
+    } catch (e) {
+      p = Promise.reject(e);
+    }
+    p.then(
+      (value) => finish({ kind: 'value', value, at: clock.now() }),
+      (e: unknown) => finish({ kind: 'error', message: e instanceof Error ? e.message : String(e), at: clock.now() }),
+    );
+  });
+}
 
 export type PollFailureReason = 'not-clean-at-deadline' | 'pending-at-expiry' | 'late-clean-sample' | 'read-error';
 
@@ -77,51 +121,20 @@ export async function pollUntilDeadline<S>(opts: {
     readError: extra.readError ?? null,
   });
 
-  /** One read raced against the remaining budget. */
-  const readOnce = () =>
-    new Promise<{ kind: 'sample'; sample: S; at: number } | { kind: 'expired' } | { kind: 'error'; message: string }>((resolve) => {
-      let done = false;
-      const guard = clock.setTimeout(() => {
-        if (done) return;
-        done = true;
-        resolve({ kind: 'expired' });
-      }, Math.max(0, deadline - clock.now()));
-      let p: Promise<S>;
-      try {
-        p = Promise.resolve(opts.read());
-      } catch (e) {
-        p = Promise.reject(e);
-      }
-      p.then(
-        (sample) => {
-          if (done) return; // late: the poll already ended; ignored
-          done = true;
-          clock.clearTimeout(guard);
-          resolve({ kind: 'sample', sample, at: clock.now() });
-        },
-        (e: unknown) => {
-          if (done) return; // late rejection absorbed
-          done = true;
-          clock.clearTimeout(guard);
-          resolve({ kind: 'error', message: e instanceof Error ? e.message : String(e) });
-        },
-      );
-    });
-
   const pause = (ms: number) => new Promise<void>((resolve) => void clock.setTimeout(resolve, ms));
 
   for (;;) {
     if (clock.now() >= deadline) return fail('not-clean-at-deadline');
-    const r = await readOnce();
+    const r = await raceDeadline(opts.read, deadline, clock);
     if (r.kind === 'expired') return fail('pending-at-expiry', { pendingAtExpiry: true });
     if (r.kind === 'error') return fail('read-error', { readError: r.message });
     samples++;
-    if (first === null) first = r.sample;
-    last = r.sample;
+    if (first === null) first = r.value;
+    last = r.value;
     const inTime = r.at < deadline;
-    if (opts.ok(r.sample)) {
-      if (inTime) return { ok: true, first: first as S, last: r.sample, samples, elapsedMs: r.at - start };
-      return fail('late-clean-sample', { late: { sample: r.sample, completedAtMs: r.at - start } });
+    if (opts.ok(r.value)) {
+      if (inTime) return { ok: true, first: first as S, last: r.value, samples, elapsedMs: r.at - start };
+      return fail('late-clean-sample', { late: { sample: r.value, completedAtMs: r.at - start } });
     }
     if (!inTime) return fail('not-clean-at-deadline');
     await pause(Math.min(interval, deadline - clock.now()));
@@ -129,40 +142,17 @@ export async function pollUntilDeadline<S>(opts: {
 }
 
 /**
- * Bounded diagnostic read: resolves with the value, or a status when it fails or does not settle within
- * `ms`. Never rejects; a later settlement is absorbed.
+ * Bounded diagnostic read, with its own deadline `ms` after entry. A value or an error counts only if it
+ * settled strictly before that deadline; anything at or after it is `timed-out` and discarded, even when the
+ * guard's callback has not run yet. Never rejects; a later settlement is absorbed.
  */
-export function boundedDiagnostic<T>(
+export async function boundedDiagnostic<T>(
   read: () => Promise<T>,
   ms: number,
   clock: DeadlineClock = realClock,
 ): Promise<{ status: 'ok'; value: T } | { status: 'timed-out' } | { status: 'error'; message: string }> {
-  return new Promise((resolve) => {
-    let done = false;
-    const guard = clock.setTimeout(() => {
-      if (done) return;
-      done = true;
-      resolve({ status: 'timed-out' });
-    }, ms);
-    let p: Promise<T>;
-    try {
-      p = Promise.resolve(read());
-    } catch (e) {
-      p = Promise.reject(e);
-    }
-    p.then(
-      (value) => {
-        if (done) return;
-        done = true;
-        clock.clearTimeout(guard);
-        resolve({ status: 'ok', value });
-      },
-      (e: unknown) => {
-        if (done) return;
-        done = true;
-        clock.clearTimeout(guard);
-        resolve({ status: 'error', message: e instanceof Error ? e.message : String(e) });
-      },
-    );
-  });
+  const deadline = clock.now() + ms;
+  const r = await raceDeadline(read, deadline, clock);
+  if (r.kind === 'expired' || r.at >= deadline) return { status: 'timed-out' };
+  return r.kind === 'value' ? { status: 'ok', value: r.value } : { status: 'error', message: r.message };
 }
