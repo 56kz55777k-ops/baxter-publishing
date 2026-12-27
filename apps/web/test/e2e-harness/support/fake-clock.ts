@@ -26,6 +26,13 @@ export class FakeClock implements DeadlineClock {
   sleep(ms: number) {
     return new Promise<void>((resolve) => void this.setTimeout(resolve, ms));
   }
+  /**
+   * Time passes without any due timer firing, as when the event loop is blocked or a timer callback is late.
+   * Lets a read complete after the deadline BEFORE the deadline timer has run.
+   */
+  stall(ms: number) {
+    this.t += ms;
+  }
   /** Timers still scheduled. */
   pendingTimers() {
     return this.timers.size;

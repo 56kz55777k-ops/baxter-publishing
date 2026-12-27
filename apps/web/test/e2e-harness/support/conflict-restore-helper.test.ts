@@ -16,7 +16,7 @@ const pillStays = (): Omit<Sample, 't'> => ({ ...clean(), pill: '59.5 × 42.09 m
 const handlesStay = (): Omit<Sample, 't'> => ({ ...clean(), handles: 1 });
 const wrongScale = (): Omit<Sample, 't'> => ({ ...clean(), geom: { ...EXPECTED, scaleX: 1.01 } });
 
-type Step = { ms: number; s: () => Omit<Sample, 't'> } | 'stall' | { ms: number; error: string };
+type Step = { ms: number; s: () => Omit<Sample, 't'>; lateTimer?: boolean } | 'stall' | { ms: number; error: string };
 type Timeline = 'none' | 'ok' | 'stall' | 'error';
 
 function setup(steps: Step[], timeline: Timeline = 'ok') {
@@ -40,6 +40,10 @@ function setup(steps: Step[], timeline: Timeline = 'ok') {
     const step = steps[Math.min(i++, steps.length - 1)];
     starts.push(clock.now());
     if (step === 'stall') return stalled<Sample>();
+    if ('lateTimer' in step && step.lateTimer) {
+      clock.stall(step.ms); // the read completes before any due timer has run
+      return Promise.resolve({ t: clock.now(), ...step.s() });
+    }
     return clock.sleep(step.ms).then(() => {
       if ('error' in step) throw new Error(step.error);
       return { t: clock.now(), ...step.s() };
@@ -170,6 +174,29 @@ describe('Editor.waitForConflictRestore — the 1 s deadline bounds the whole wa
       const t = setup([{ ms, s: clean }]);
       const s = await settleWith(t.clock, t.wait());
       expect(s.state).toBe(passes ? 'resolved' : 'rejected');
+    });
+  });
+
+  describe('M: the deadline timer has not run yet when the clean read completes', () => {
+    it.each([
+      ['first read at 999', [{ ms: 999, s: clean, lateTimer: true }], null],
+      ['first read at 1000', [{ ms: 1000, s: clean, lateTimer: true }], 1000],
+      ['first read at 1001', [{ ms: 1001, s: clean, lateTimer: true }], 1001],
+      ["Codex's timings, clean at 1520", [{ ms: 950, s: preview, lateTimer: true }, { ms: 550, s: clean, lateTimer: true }], 1520],
+    ] as Array<[string, Step[], number | null]>)('%s', async (_n, steps, lateAt) => {
+      const t = setup(steps);
+      const s = await settleWith(t.clock, t.wait());
+      if (lateAt === null) return expect(s).toMatchObject({ state: 'resolved', value: { samples: 1, elapsedMs: 999 } });
+      // restored, but too late: every condition holds and the wait still fails, saying why
+      expect(diag(s)).toMatchObject({
+        reason: 'late-clean-sample',
+        lateCleanSampleAtMs: lateAt,
+        pendingAtExpiry: false,
+        noSampleCompleted: false,
+        geometryRestored: true,
+        pillRemains: null,
+        handlesRemain: 0,
+      });
     });
   });
 

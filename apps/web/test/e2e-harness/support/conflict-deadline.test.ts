@@ -144,6 +144,51 @@ describe('pollUntilDeadline — one monotonic deadline for the whole wait', () =
     });
   });
 
+  describe('M: the deadline timer has not run yet when the read completes — the clock decides, not the timer', () => {
+    /** Reads that complete with the clock moved on by `ms` while the deadline timer is still waiting to fire. */
+    const stallReads = (c: FakeClock, steps: Array<{ ms: number; clean: boolean }>) => {
+      let i = 0;
+      return async () => {
+        const step = steps[i++];
+        c.stall(step.ms);
+        return { clean: step.clean, n: i };
+      };
+    };
+
+    it.each([
+      [999, true],
+      [1000, false],
+      [1001, false],
+      [1520, false],
+    ])('clean first read completing at %i ms → passes: %s', async (ms, passes) => {
+      const c = new FakeClock();
+      const s = await settleWith(c, pollUntilDeadline({ read: stallReads(c, [{ ms, clean: true }]), ok: (x) => x.clean, deadlineMs: 1000, clock: c }));
+      expect(s).toMatchObject({
+        state: 'resolved',
+        value: passes
+          ? { ok: true, elapsedMs: ms }
+          : { ok: false, reason: 'late-clean-sample', pendingAtExpiry: false, samples: 1, late: { sample: { clean: true }, completedAtMs: ms } },
+      });
+      expect(c.pendingTimers()).toBe(0);
+    });
+
+    it("Codex's timings (950, pause 20, 550) with a late timer: the clean read at 1520 is refused", async () => {
+      const c = new FakeClock();
+      const read = stallReads(c, [{ ms: 950, clean: false }, { ms: 550, clean: true }]);
+      const s = await settleWith(c, pollUntilDeadline({ read, ok: (x) => x.clean, deadlineMs: 1000, clock: c }));
+      expect(s).toMatchObject({ state: 'resolved', value: { ok: false, reason: 'late-clean-sample', samples: 2, first: { clean: false }, late: { completedAtMs: 1520 } } });
+      expect(c.pendingTimers()).toBe(0);
+    });
+
+    it('an unclean read completing late ends the wait without another read', async () => {
+      const c = new FakeClock();
+      const read = stallReads(c, [{ ms: 1200, clean: false }]);
+      const s = await settleWith(c, pollUntilDeadline({ read, ok: (x) => x.clean, deadlineMs: 1000, clock: c }));
+      expect(s).toMatchObject({ state: 'resolved', value: { ok: false, reason: 'not-clean-at-deadline', samples: 1, late: null } });
+      expect(c.pendingTimers()).toBe(0);
+    });
+  });
+
   it('L: a valid restoration delayed 400 ms passes', async () => {
     const c = new FakeClock();
     const steps = Array.from({ length: 20 }, (_, i) => ({ ms: 30, clean: i * 50 + 30 >= 400 }));
